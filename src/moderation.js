@@ -38,7 +38,21 @@ export function pendingReports(db) {
   `);
 }
 
-export async function resolveReport(db, request, id, requireActiveSession) {
+export function recordOperation(db, actorId, action, targetId) {
+  db.run('INSERT INTO audit_events(actor_id, action, target_id, created_at) VALUES (?, ?, ?, ?)',
+    actorId, action, targetId, Date.now());
+}
+
+export function recentOperations(db) {
+  return db.all(`
+    SELECT e.action, e.target_id, e.created_at, u.name AS actor, r.project_id, r.comment_id
+    FROM audit_events e JOIN users u ON u.id = e.actor_id
+    LEFT JOIN reports r ON e.action IN ('report.hidden', 'report.dismissed') AND r.id = e.target_id
+    ORDER BY e.id DESC LIMIT 30
+  `);
+}
+
+export async function resolveReport(db, request, id, actorId, requireActiveSession) {
   const form = await readForm(request);
   const outcome = field(form, 'outcome');
   if (!['dismiss', 'hide'].includes(outcome)) throw new HttpError(422, '처리 방법을 선택해주세요.');
@@ -54,5 +68,6 @@ export async function resolveReport(db, request, id, requireActiveSession) {
       }
     }
     db.run('UPDATE reports SET resolved_at = ?, outcome = ? WHERE id = ?', Date.now(), outcome, id);
+    recordOperation(db, actorId, outcome === 'hide' ? 'report.hidden' : 'report.dismissed', id);
   });
 }
