@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { test } from 'node:test';
+import { createCommunity } from '../src/community.js';
+
+async function start(t, options = {}) {
+  const app = createCommunity({
+    database: ':memory:',
+    admin: { name: '운영자', password: 'test-password-for-admin' },
+    ...options
+  });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.server.close(error => error ? reject(error) : resolve()));
+    app.close();
+  });
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  async function request(path, { data, cookie, origin, method } = {}) {
+    const headers = {};
+    if (cookie) headers.cookie = cookie;
+    if (data) headers.origin = origin ?? base;
+    return fetch(base + path, {
+      method: method ?? (data ? 'POST' : 'GET'),
+      headers,
+      body: data instanceof FormData ? data : data ? new URLSearchParams(data) : undefined,
+      redirect: 'manual'
+    });
+  }
+  const cookieOf = response => response.headers.get('set-cookie')?.split(';')[0];
+  const admin = cookieOf(await request('/login', {
+    data: { name: '운영자', password: 'test-password-for-admin' }
+  }));
+  async function invite() {
+    const receipt = await request('/admin/invites', { data: {}, cookie: admin });
+    assert.equal(receipt.status, 303);
+    const page = await request(receipt.headers.get('location'), { cookie: admin });
+    const token = (await page.text()).match(/\/join\/([a-f0-9]{64})/)[1];
+    return '/join/' + token;
+  }
+  async function join(name, path) {
+    const response = await request(path ?? await invite(), {
+      data: { name, password: 'test-password-for-members' }
+    });
+    return { response, cookie: cookieOf(response) };
+  }
+  return { request, admin, join, invite };
+}
+
+const project = {
+  title: '여행 영수증 나누기',
+  description: '영수증 금액을 참가자 수로 나눠요.',
+  useCase: '친구들과 여행 경비를 정산할 때',
+  category: 'travel',
+  url: 'https://example.org/trip'
+};
+
+test('invited members can publish, discover, open and discuss a project', async t => {
+  const { request, admin, join } = await start(t);
+  assert.equal((await request('/')).headers.get('location'), '/login');
+  const { cookie: maker } = await join('제작자');
+  const { cookie: visitor } = await join('방문자');
+  const created = await request('/projects', { cookie: maker, data: project });
+  assert.equal(created.status, 303);
+  const url = created.headers.get('location');
+  const feed = await request('/?category=travel', { cookie: visitor });
+  assert.match(await feed.text(), /여행 영수증 나누기/);
+  assert.doesNotMatch(await (await request('/?category=work', { cookie: visitor })).text(), /여행 영수증 나누기/);
+  assert.equal((await request(url + '/edit', { cookie: visitor })).status, 403);
+  assert.equal((await request(url + '/try', { cookie: visitor })).headers.get('location'), project.url);
+  await request(url + '/try', { cookie: visitor });
+  const comment = await request(url + '/comments', { cookie: visitor, data: { body: '다음 여행에 써볼게요!' } });
+  assert.equal(comment.status, 303);
+  const commentId = comment.headers.get('location').split('#comment-')[1];
+  assert.equal((await request(url + '/comments', { cookie: visitor, data: { body: '다른 사람이 쓴 답변', parent: commentId } })).status, 403);
+  assert.equal((await request(url + '/comments', { cookie: maker, data: { body: '써보고 의견 주세요!', parent: commentId } })).status, 303);
+  const detail = await (await request(url, { cookie: visitor })).text();
+  assert.match(detail, /다음 여행에 써볼게요!/);
+  assert.match(detail, /써보고 의견 주세요!/);
+  const stats = await (await request('/admin', { cookie: admin })).text();
+  assert.match(stats, /여행 영수증 나누기/);
+  assert.match(stats, /<td>1<\/td>\s*<td>1<\/td>\s*<td>1<\/td>/);
+});
+
+test('an invite is single-use and returning members can sign in', async t => {
+  const { invite, join, request, admin } = await start(t);
+  assert.ok(admin);
+  const link = await invite();
+  assert.ok((await join('첫사람', link)).cookie);
+  assert.equal((await join('두번째', link)).response.status, 410);
+  const login = await request('/login', { data: { name: '첫사람', password: 'test-password-for-members' } });
+  assert.equal(login.status, 303);
+  assert.ok(login.headers.get('set-cookie'));
+});
+
+test('the server validates submitted data and bounds access to moderation', async t => {
+  const { request, admin, join } = await start(t);
+  const { cookie: maker } = await join('만든사람');
+  const { cookie: visitor } = await join('읽는사람');
+  const invalid = await request('/projects', { cookie: maker, data: { ...project, url: 'javascript:alert(1)' } });
+  assert.equal(invalid.status, 422);
+  const created = await request('/projects', { cookie: maker, data: { ...project, title: '<img src=x>' } });
+  const path = created.headers.get('location');
+  assert.match(await (await request(path, { cookie: visitor })).text(), /&lt;img src=x&gt;/);
+  const comment = await request(path + '/comments', { cookie: visitor, data: { body: '운영 테스트' } });
+  const commentId = comment.headers.get('location').split('#comment-')[1];
+  assert.equal((await request('/admin/comments/' + commentId + '/hide', { cookie: visitor, data: {} })).status, 403);
+  assert.equal((await request('/admin/comments/' + commentId + '/hide', { cookie: admin, data: {} })).status, 303);
+  assert.doesNotMatch(await (await request(path, { cookie: maker })).text(), /운영 테스트/);
+  assert.equal((await request('/admin/projects/' + path.split('/').pop() + '/hide', { cookie: admin, data: {} })).status, 303);
+  assert.equal((await request(path, { cookie: maker })).status, 404);
+  assert.equal((await request(path + '/try', { cookie: visitor })).status, 404);
+  assert.equal((await request('/projects', { cookie: maker, origin: 'https://example.org', data: project })).status, 403);
+});
+
+test('browser forms preserve same-origin request identity without sending a cross-site referrer', async t => {
+  const { request } = await start(t);
+  const login = await request('/login');
+  assert.equal(login.headers.get('referrer-policy'), 'same-origin');
+});
+
+test('project edits survive a server restart', async t => {
+  const directory = await mkdtemp(joinPath(tmpdir(), 'sseobollae-test-'));
+  try {
+    const database = joinPath(directory, 'pilot.sqlite');
+    let path;
+    await t.test('create and edit a project on disk', async scope => {
+      const { request, join } = await start(scope, { database });
+      const { cookie } = await join('초대 제작자');
+      const created = await request('/projects', { cookie, data: project });
+      path = created.headers.get('location');
+      const edited = await request(path + '/edit', { cookie, data: { ...project, title: '수정한 여행 도구' } });
+      assert.equal(edited.status, 303);
+    });
+    await t.test('read the edited project after reopening SQLite', async scope => {
+      const { request, admin } = await start(scope, { database, admin: { name: '운영자', password: 'test-password-for-admin' } });
+      const detail = await request(path, { cookie: admin });
+      assert.equal(detail.status, 200);
+      assert.match(await detail.text(), /수정한 여행 도구/);
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a demo database cannot be opened as an invitation pilot', async () => {
+  const directory = await mkdtemp(joinPath(tmpdir(), 'sseobollae-mode-'));
+  try {
+    const database = joinPath(directory, 'shared.sqlite');
+    createCommunity({ database, demo: true, admin: { name: '데모 운영자', password: 'demo-password-for-test' } }).close();
+    assert.throws(() => createCommunity({
+      database,
+      admin: { name: '운영자', password: 'pilot-password-for-test' }
+    }), /별도의 데이터베이스/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('public discovery searches project text and preserves the surrounding filters', async t => {
+  const { request, join } = await start(t, { access: 'invite' });
+  const { cookie } = await join('검색 제작자');
+  const created = await request('/projects', { cookie, data: project });
+  const detail = created.headers.get('location');
+  await request('/projects', { cookie, data: { ...project, category: 'work', title: '업무 회의록' } });
+  const found = await request('/?q=참가자&category=travel');
+  assert.equal(found.status, 200);
+  const feed = await found.text();
+  assert.match(feed, /여행 영수증 나누기/);
+  assert.doesNotMatch(feed, /업무 회의록/);
+  assert.match(feed, /q=%EC%B0%B8%EA%B0%80%EC%9E%90/);
+  assert.equal((await request(detail)).status, 200);
+  assert.equal((await request(detail + '/try')).headers.get('location'), project.url);
+  assert.equal((await request(detail + '/comments', { data: { body: '공개 방문자' } })).headers.get('location'), '/login');
+  assert.equal((await request('/signup')).status, 404);
+  await request('/projects', { cookie, data: { ...project, title: '한글검색'.normalize('NFD') } });
+  assert.match(await (await request('/?q=한글검색')).text(), new RegExp('한글검색'.normalize('NFD')));
+});
+
+test('health probes can check the database without a session', async t => {
+  const { request } = await start(t);
+  for (const method of ['GET', 'HEAD']) {
+    const response = await request('/healthz', { method });
+    assert.equal(response.status, 200);
+  }
+});
+
+test('project cover uploads survive a normal edit and follow project visibility', async t => {
+  const { request, join, admin } = await start(t, { access: 'invite' });
+  const { cookie } = await join('이미지 제작자');
+  const { cookie: reporter } = await join('이미지 방문자');
+  const form = new FormData();
+  for (const [key, value] of Object.entries(project)) form.set(key, value);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lXBsAAAAASUVORK5CYII=', 'base64');
+  form.set('image', new Blob([png], { type: 'image/png' }), 'sample.png');
+  const created = await request('/projects', { cookie, data: form });
+  assert.equal(created.status, 303);
+  const detail = created.headers.get('location');
+  assert.match(await (await request(detail)).text(), new RegExp(detail + '/image'));
+  const image = await request(detail + '/image');
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  await request(detail + '/edit', { cookie, data: { ...project, title: '사진 유지' } });
+  assert.equal((await request(detail + '/image')).status, 200);
+  const report = await request(detail + '/report', { cookie: reporter, data: { reason: '개인정보' } });
+  assert.equal(report.status, 303);
+  await request('/admin/projects/' + detail.split('/').pop() + '/hide', { cookie: admin, data: {} });
+  assert.equal((await request(detail + '/image')).status, 404);
+  const queue = await (await request('/admin', { cookie: admin })).text();
+  const reportImage = queue.match(/\/admin\/reports\/\d+\/image/)[0];
+  assert.equal((await request(reportImage, { cookie: reporter })).status, 403);
+  assert.equal((await request(reportImage, { cookie: admin })).status, 200);
+});
+
+test('operators can resolve a member report without concealing unrelated content', async t => {
+  const { request, join, admin } = await start(t);
+  const { cookie: maker } = await join('글쓴 제작자');
+  const { cookie: visitor } = await join('신고 방문자');
+  const created = await request('/projects', { cookie: maker, data: project });
+  const detail = created.headers.get('location');
+  const report = await request(detail + '/report', { cookie: visitor, data: { reason: '개인정보', note: '링크를 확인해주세요.' } });
+  assert.equal(report.status, 303);
+  await request(detail + '/report', { cookie: visitor, data: { reason: '개인정보' } });
+  const queue = await (await request('/admin', { cookie: admin })).text();
+  assert.match(queue, /링크를 확인해주세요/);
+  const resolve = queue.match(/\/admin\/reports\/\d+\/resolve/)[0];
+  assert.equal((await request(resolve, { cookie: visitor, data: { outcome: 'hide' } })).status, 403);
+  assert.equal((await request(resolve, { cookie: admin, data: { outcome: 'hide' } })).status, 303);
+  assert.equal((await request(detail, { cookie: visitor })).status, 404);
+});
+
+test('an account recovery code expires after use and invalidates prior sessions', async t => {
+  const { request, join } = await start(t);
+  const { cookie } = await join('복구 회원');
+  const issued = await request('/account/recovery', { cookie, data: { password: 'test-password-for-members' } });
+  assert.equal(issued.status, 200);
+  const code = (await issued.text()).match(/<code[^>]*>([a-f0-9]{64})<\/code>/)[1];
+  const reset = { name: '복구 회원', code, password: 'new-password-for-members' };
+  assert.equal((await request('/recover', { data: reset })).status, 303);
+  assert.equal((await request('/account', { cookie })).headers.get('location'), '/login');
+  assert.equal((await request('/recover', { data: reset })).status, 422);
+  assert.equal((await request('/login', { data: { name: reset.name, password: reset.password } })).status, 303);
+});
+
+test('withdraw and account deletion remove content from public discovery', async t => {
+  const { request, join } = await start(t, { access: 'invite', indexPublic: true });
+  const { cookie } = await join('비공개 제작자');
+  const { cookie: other } = await join('다른 회원');
+  const detail = (await request('/projects', { cookie, data: project })).headers.get('location');
+  const actions = '/account' + detail;
+  assert.equal((await request(actions + '/withdraw', { cookie: other, data: {} })).status, 404);
+  assert.equal((await request(actions + '/withdraw', { cookie, data: {} })).status, 303);
+  assert.equal((await request(detail)).status, 404);
+  assert.doesNotMatch(await (await request('/')).text(), /여행 영수증 나누기/);
+  assert.equal((await request(actions + '/restore', { cookie, data: {} })).status, 303);
+  assert.equal((await request(detail)).status, 200);
+  assert.equal((await request('/account/delete', { cookie, data: { password: 'test-password-for-members' } })).status, 422);
+  assert.equal((await request('/account/delete', { cookie, data: { password: 'test-password-for-members', confirm: 'yes' } })).status, 303);
+  assert.equal((await request(detail)).status, 404);
+  assert.doesNotMatch(await (await request('/sitemap.xml')).text(), new RegExp(detail));
+  assert.equal((await request('/account', { cookie })).headers.get('location'), '/login');
+  assert.equal((await request('/login', { data: { name: '비공개 제작자', password: 'test-password-for-members' } })).status, 401);
+});
+
+test('services, AI news, and maker discussions have distinct public feeds and write rules', async t => {
+  const { request, join } = await start(t, { access: 'invite' });
+  const { cookie: maker } = await join('라운지 게시자');
+  const { cookie: reader } = await join('라운지 회원');
+  const service = await request('/projects', { cookie: maker, data: project });
+  assert.equal(service.status, 303);
+  assert.match(await (await request('/write', { cookie: maker })).text(), /서비스 소개[\s\S]*AI 소식[\s\S]*메이커 라운지/);
+  assert.equal((await request('/projects', { cookie: maker, data: { kind:'news', category:'tools', title:'모델 소식 새 글', description:'공식 발표를 정리했어요.' } })).status, 422);
+  const news = await request('/projects', { cookie: maker, data: { kind:'news', category:'tools', title:'모델 소식 새 글', description:'공식 발표를 정리했어요.', url:'https://example.org/news' } });
+  const lounge = await request('/projects', { cookie: maker, data: { kind:'lounge', category:'question', title:'첫 사용자 어디서 만났어요?', description:'혼자 출시한 분들에게 묻고 싶어요.' } });
+  assert.equal(news.status, 303);
+  assert.equal(lounge.status, 303);
+  const aiFeed = await (await request('/ai')).text();
+  assert.match(aiFeed, /모델 소식 새 글/);
+  assert.doesNotMatch(aiFeed, /여행 영수증 나누기|첫 사용자 어디서 만났어요/);
+  assert.match(await (await request('/services')).text(), /여행 영수증 나누기/);
+  assert.match(await (await request('/makers')).text(), /첫 사용자 어디서 만났어요/);
+  assert.match(await (await request('/')).text(), /서비스 둘러보기[\s\S]*AI 소식[\s\S]*메이커 라운지/);
+  assert.equal((await request(news.headers.get('location') + '/try')).headers.get('location'), 'https://example.org/news');
+  const thread = lounge.headers.get('location');
+  assert.equal((await request(thread + '/try')).status, 404);
+  const comment = await request(thread + '/comments', { cookie: maker, data: {body:'먼저 제가 겪은 일을 공유할게요.'} });
+  const parent = comment.headers.get('location').split('#comment-')[1];
+  const reply = await request(thread + '/comments', { cookie: reader, data: {body:'저는 커뮤니티에서 만났어요.', parent} });
+  assert.equal(reply.status, 303);
+  assert.match(await (await request(thread)).text(), /저는 커뮤니티에서 만났어요/);
+});
