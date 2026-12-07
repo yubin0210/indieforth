@@ -33,6 +33,16 @@ function escape(value = '') {
 }
 
 const date = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', timeZone: 'Asia/Seoul' });
+const operationDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' });
+const operationLabels = {
+  'invite.created': '초대 링크 발급',
+  'invite.revoked': '초대 링크 취소',
+  'report.dismissed': '신고 검토 완료',
+  'report.hidden': '신고 처리 · 콘텐츠 숨김',
+  'project.hidden': '게시글 숨김',
+  'project.restored': '게시글 숨김 해제',
+  'comment.hidden': '댓글 숨김'
+};
 const spaceOf = kind => isSpace(kind) ? spaces[kind] : spaces.showcase;
 const categoryOf = (category, kind) => spaceOf(kind).topics[category] ?? categories.other;
 
@@ -41,19 +51,17 @@ function logo() {
     '</span><span lang="en">' + brand.name + '</span></a>';
 }
 
-function header({ actor, demo, publicRead, kind, project, values }) {
-  const login = demo ? '데모 로그인' : '로그인';
+function header({ actor, publicRead, kind, project, values }) {
   const active = kind || project?.kind || values?.kind;
   const nav = publicRead || actor ? '<nav class="space-nav" aria-label="주 메뉴">' +
     Object.entries(spaces).map(([key, space]) => '<a href="' + space.path + '"' + (active === key ? ' aria-current="page"' : '') + '>' +
       space.name + '</a>').join('') + '</nav>' : '';
   const actions = '<nav class="top-nav" aria-label="계정 메뉴">' +
-    (!actor ? '<a class="nav-login" href="/login">' + login + '</a>' : '') +
+    (!actor ? '<a class="nav-login" href="/login">로그인</a>' : '') +
     (publicRead || actor ? '<a class="button compact dark" href="/write">' + icon('plus') + '글쓰기</a>' : '') +
     (actor ? '<details class="account"><summary aria-label="계정 메뉴 · ' + escape(actor.name) + '"><span class="avatar" aria-hidden="true">' + escape(Array.from(actor.name)[0]) + '</span><span class="account-name">' + escape(actor.name) + '</span>' + icon('chevron') + '</summary>' +
     '<div class="account-menu">' + (actor.admin ? '<a href="/admin">초대 및 운영</a>' : '') +
     '<a href="/account">내 글과 계정</a>' +
-    (demo ? demoForm('<button type="submit" name="role" value="visitor">방문자 계정</button><button type="submit" name="role" value="maker">제작자 계정</button><button type="submit" name="role" value="admin">운영자 계정</button>') : '') +
     '<form method="post" action="/logout"><button type="submit">로그아웃</button></form></div></details>' : '') + '</nav>';
   return '<header class="topbar"><div class="wrap topbar-inner">' + logo() + nav + actions + '</div></header>';
 }
@@ -72,13 +80,9 @@ function layout(title, model, body) {
     '<link rel="stylesheet" href="/style.css?v=3"><script defer src="/client.js"></script></head><body>' +
     '<a class="skip-link" href="#main">본문으로 바로가기</a>' + header(model) + '<main id="main" tabindex="-1">' + body + '</main>' +
     '<footer class="footer"><div class="wrap footer-inner"><div class="footer-brand">' + logo() +
-    (model.demo ? '<span>데모 환경</span>' : '') + '</div><nav class="footer-nav" aria-label="서비스 정보">' +
+    '</div><nav class="footer-nav" aria-label="서비스 정보">' +
     '<a href="/about">이용 안내</a><a href="/guidelines">게시 기준</a><a href="/privacy">개인정보 안내</a>' +
     (model.supportEmail ? '<a href="mailto:' + escape(model.supportEmail) + '">문의하기</a>' : '') + '</nav></div></footer></body></html>';
-}
-
-function demoForm(buttons) {
-  return '<form method="post" action="/demo">' + buttons + '</form>';
 }
 
 function notice(content) {
@@ -95,8 +99,6 @@ function auth(view, model) {
   const freshPassword = joining || recovering;
   const name = joining ? '초대받으셨군요!' : recovering ? '비밀번호 재설정' : '다시 만나 반가워요.';
   const subtitle = joining ? '닉네임과 비밀번호를 정하고 시작해요.' : recovering ? '저장해 둔 복구 코드와 새 비밀번호를 입력해주세요.' : '초대받아 만든 계정으로 로그인하세요.';
-  const demo = model.demo && !freshPassword ? '<section class="demo-entry"><h2>데모 둘러보기</h2><p>예시 프로젝트를 보고 게시와 댓글을 직접 체험할 수 있어요.</p>' +
-    demoForm('<button class="button" name="role" value="visitor">방문자로 시작</button><button class="button secondary" name="role" value="maker">제작자</button><button class="button secondary" name="role" value="admin">운영자</button>') + '</section>' : '';
   const feedback = model.recovered ? '비밀번호를 다시 설정했어요.' : model.closed ? '계정 탈퇴가 완료됐어요.' : '';
   return '<div class="wrap auth-layout"><div class="auth-art"><div class="auth-art-copy"><span>AI 메이커 커뮤니티</span><p>만드는 사람들의<br>다음 작업실.</p></div><img src="/community.webp" alt="" width="800" height="600"></div>' +
     '<section class="auth-card"><h1>' + name + '</h1><p class="subtle">' + subtitle + '</p>' + notice(model.error) + success(feedback) +
@@ -107,7 +109,7 @@ function auth(view, model) {
     '<label>' + (recovering ? '새 비밀번호' : '비밀번호') + '<input type="password" name="password" required maxlength="128"' +
     (freshPassword ? ' minlength="10" autocomplete="new-password" aria-describedby="password-hint"></label><p class="field-hint" id="password-hint">10자 이상으로 정해주세요.</p>' : ' autocomplete="current-password"></label>') +
     (joining ? '<p class="field-hint">가입하기 전에 <a href="/privacy">개인정보 안내</a>와 <a href="/guidelines">게시 기준</a>을 확인해주세요.</p>' : '') +
-    '<button class="button dark" type="submit">' + (joining ? '초대 수락하기' : recovering ? '새 비밀번호 저장' : '로그인') + '</button></form>' + demo +
+    '<button class="button dark" type="submit">' + (joining ? '초대 수락하기' : recovering ? '새 비밀번호 저장' : '로그인') + '</button></form>' +
     (freshPassword ? '<a class="under-link" href="/login">로그인으로 돌아가기</a>' :
       '<div class="auth-links"><a href="/recover">비밀번호를 잊었어요</a>' + (model.publicRead ? '<a href="/">홈 둘러보기</a>' : '') + '</div>') +
     '</section></div>';
@@ -155,34 +157,35 @@ function searchBox(search, placeholder) {
     '"><button class="button compact" type="submit">검색</button></div>';
 }
 
-function emptySpace(kind, actor) {
+function emptySpace(kind) {
   const space = spaceOf(kind);
-  return '<div class="empty"><strong>아직 올라온 글이 없어요.</strong>' +
-    '<a class="button secondary compact" href="' + (actor ? '/projects/new?kind=' + kind : '/write') + '">' +
-    (actor ? space.write : '글쓰기') + '</a></div>';
+  const message = kind === 'lounge' ? '첫 이야기를 남겨보세요.' : '아직 올라온 글이 없어요.';
+  return '<div class="empty"><strong>' + message + '</strong>' +
+    '<a class="button secondary compact" href="/projects/new?kind=' + kind + '">' +
+    space.write + '</a></div>';
 }
 
-function home({ groups, actor }) {
+function home({ groups }) {
   const [services, news, lounge] = groups;
   const section = (group, id, render, limit, panelClass) => {
     const space = spaces[group.kind];
     return '<section class="home-section ' + panelClass + '" aria-labelledby="' + id + '"><header class="section-head"><h2 id="' + id + '">' +
       space.title + '</h2><a class="section-link" href="' + space.path + '" aria-label="' + space.name + ' 전체 보기">전체 보기' + icon('forward') + '</a></header>' +
       (group.projects.length ? '<div class="' + (group.kind === 'showcase' ? 'card-grid' : 'post-list') + '">' +
-      group.projects.slice(0, limit).map(render).join('') + '</div>' : emptySpace(group.kind, actor)) + '</section>';
+      group.projects.slice(0, limit).map(render).join('') + '</div>' : emptySpace(group.kind)) + '</section>';
   };
   return '<div class="wrap community-home"><section class="community-hero" aria-labelledby="hero-title">' +
     '<img src="/community.webp" alt="" width="900" height="675" fetchpriority="high"><div class="community-hero-copy">' +
     '<p class="hero-label">바이브코딩 메이커 커뮤니티</p><h1 id="hero-title">혼자 만들고,<br><span>함께 키워요.</span></h1>' +
-    '<p class="hero-description">만든 서비스를 알리고, AI 소식을 나누고, <br>혼자 만드는 사람들과 이야기를 이어가세요.</p>' +
-    '<div class="hero-actions"><a class="button dark" href="/services">서비스 둘러보기</a><a class="button hero-secondary" href="/makers">라운지 가기</a></div>' +
+    '<p class="hero-description">혼자 개발하며 겪은 고민을 나누고, <br>서로의 서비스와 발견을 응원해요.</p>' +
+    '<div class="hero-actions"><a class="button dark" href="/makers">라운지 둘러보기</a><a class="button hero-secondary" href="/services">서비스 둘러보기</a></div>' +
     '</div></section><form class="home-search" action="/" method="get">' + searchBox('', '서비스, AI 소식, 메이커 이야기 검색') + '</form>' +
-    '<div class="community-columns">' + section(services, 'home-services', card, 2, 'services-section') +
-    section(news, 'home-news', postRow, 3, 'news-section') +
-    section(lounge, 'home-makers', postRow, 3, 'makers-section') + '</div></div>';
+    '<div class="community-columns">' + section(lounge, 'home-makers', postRow, 3, 'makers-section') +
+    section(services, 'home-services', card, 2, 'services-section') +
+    section(news, 'home-news', postRow, 3, 'news-section') + '</div></div>';
 }
 
-function feed({ projects, selection, search, sort, total, currentPage, pageCount, kind, actor }) {
+function feed({ projects, selection, search, sort, total, currentPage, pageCount, kind }) {
   const space = isSpace(kind) ? spaces[kind] : null;
   const base = space?.path ?? '/';
   const filters = [['', { label: '전체' }], ...Object.entries(space?.topics ?? categories)];
@@ -209,7 +212,7 @@ function feed({ projects, selection, search, sort, total, currentPage, pageCount
       (selection === key ? ' class="selected" aria-current="true"' : '') + '>' + value.label + '</a>').join('') + '</nav>' : '') +
     (projects.length ? '<div class="' + (cards ? 'card-grid' : 'post-list full-post-list') + '">' + projects.map(cards ? card : postRow).join('') + '</div>' :
       search || selection ? '<div class="empty"><strong>조건에 맞는 글이 없어요.</strong><a class="button secondary compact" href="' + base +
-        '">조건 초기화</a></div>' : emptySpace(kind || 'showcase', actor)) +
+        '">조건 초기화</a></div>' : emptySpace(kind || 'showcase')) +
     (pageCount > 1 ? '<nav class="pagination" aria-label="게시글 목록 페이지">' +
       (currentPage > 1 ? '<a class="button secondary compact" href="' + link(selection, currentPage - 1) + '">이전</a>' : '') +
       '<span aria-current="page">' + currentPage + ' / ' + pageCount + '</span>' +
@@ -274,7 +277,7 @@ function commentItem(comment, project, model) {
 }
 
 function detail(model) {
-  const { actor, project, comments, demo } = model;
+  const { actor, project, comments } = model;
   const owner = actor?.id === project.author_id;
   const service = project.kind === 'showcase';
   const canReply = actor && (owner || !service);
@@ -300,7 +303,6 @@ function detail(model) {
     '<p class="detail-description">' + escape(project.description) + '</p></div></article>' +
     '<aside class="panel detail-sidebar" aria-label="관련 링크와 공유">' +
     (service ? '<div class="usage"><strong>' + icon(category.icon) + ' 이런 상황에 써보세요</strong><p>' + escape(project.use_case) + '</p></div>' : '') +
-    (demo && project.cover ? '<p class="demo-disclosure">커뮤니티 사용 예시입니다.</p>' : '') +
     (project.url ? '<a class="button dark" target="_blank" rel="noopener noreferrer nofollow ugc" href="' + projectPath + '/try">' +
       (service ? '서비스 써보기' : project.kind === 'news' ? '원문 보기' : '참고 링크 열기') + ' ' + icon('external') +
       '<span class="sr-only"> (새 탭)</span></a><span class="destination">' + escape(new URL(project.url).hostname) + '</span>' : '') +
@@ -321,7 +323,7 @@ function detail(model) {
     }).join('') + '</div>' : '<p class="muted empty-comments">아직 댓글이 없어요.</p>') + '</section></div></div>';
 }
 
-function admin({ invites, stats, reports, publicOrigin }) {
+function admin({ invites, stats, reports, operations, publicOrigin }) {
   return '<div class="wrap admin-page"><a class="back" href="/">' + icon('back') + '둘러보기</a><h1>초대 및 운영</h1><section class="panel admin-panel" id="reports"><div class="section-head"><h2>신고 검토</h2><span class="feed-count">대기 ' +
     reports.length + '건</span></div>' +
     (reports.length ? '<ul class="report-list">' + reports.map(report => '<li><div>' + (report.hidden || report.withdrawn ? '<strong>' + escape(report.title) +
@@ -348,7 +350,14 @@ function admin({ invites, stats, reports, publicOrigin }) {
       '<td>' + project.opens + '</td><td>' + project.comments + '</td><td>' + project.replies + '</td><td>' + (project.hidden ? '<form method="post" action="/admin/projects/' +
         project.id + '/restore"><button class="text-link" type="submit">숨김 해제</button></form>' : project.withdrawn ? '비공개' :
         '<form method="post" action="/admin/projects/' + project.id + '/hide"><button class="text-button" type="submit">숨기기</button></form>') +
-      '</td></tr>').join('') + '</tbody></table></div>' : '<p class="muted">올라온 글이 아직 없어요.</p>') + '</section></div>';
+      '</td></tr>').join('') + '</tbody></table></div>' : '<p class="muted">올라온 글이 아직 없어요.</p>') + '</section>' +
+    '<section class="panel admin-panel" id="operations"><h2>최근 운영 기록</h2><p class="subtle">최근 30건 · 한국 시간</p>' +
+    (operations.length ? '<div class="table-wrap"><table><thead><tr><th scope="col">작업</th><th scope="col">대상 번호</th><th scope="col">운영자</th><th scope="col">일시</th></tr></thead><tbody>' +
+      operations.map(event => '<tr><th scope="row">' + escape(operationLabels[event.action] ?? event.action) + '</th><td>#' +
+        event.target_id + (event.project_id ? ' · 글 #' + event.project_id : '') + (event.comment_id ? ' · 댓글 #' + event.comment_id : '') +
+        '</td><td>' + escape(event.actor) + '</td><td><time datetime="' + new Date(event.created_at).toISOString() +
+        '">' + operationDate.format(event.created_at) + '</time></td></tr>').join('') + '</tbody></table></div>' :
+      '<p class="muted">운영 기록이 아직 없어요.</p>') + '</section></div>';
 }
 
 function account(model) {

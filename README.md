@@ -1,77 +1,92 @@
 # IndieForth · 인디포스
 
-바이브코딩으로 1인 개발과 창업을 시작한 사람들이 고민과 경험을 나누고, 서로의 서비스를 응원하는 커뮤니티입니다. 누구나 글을 볼 수 있고, 초대받은 회원은 글과 댓글을 남길 수 있습니다.
+바이브코딩으로 1인 개발과 창업을 시작한 사람들이 고민과 경험을 나누고, 서로의 서비스를 응원하는 커뮤니티입니다. 누구나 글을 읽을 수 있고, 초대받은 회원은 글과 댓글을 남길 수 있습니다.
 
+- **메이커 라운지** — 1인 개발·출시기, 질문, 피드백, 운영·성장 이야기
 - **서비스** — 웹·앱·오픈소스 소개, 대표 이미지, 체험·저장소 링크
 - **AI 소식** — 모델·도구·읽을거리 공유, 원문 링크와 회원 답글
-- **메이커 라운지** — 1인 개발·출시기, 질문, 피드백, 운영·성장 이야기
 
-## 로컬 미리보기
+## 로컬 실행
 
-Node.js 24 LTS 이상이 필요합니다. 별도 패키지 설치는 필요하지 않습니다.
-
-```sh
-npm run demo
-```
-
-[http://127.0.0.1:3000](http://127.0.0.1:3000)에서 세 공간의 예시 글을 볼 수 있습니다. **데모 로그인**에서 방문자, 제작자 또는 운영자로 접속할 수 있습니다. 예시 글과 대화는 로컬 `.data/demo.sqlite`에 저장됩니다. 운영 데이터베이스에는 예시 글과 데모 계정을 만들지 않습니다.
+Node.js 24 LTS와 운영자 비밀번호 파일이 필요합니다. 운영자 닉네임의 기본값은 `운영자`입니다. 비밀번호는 10~128자로 정해 파일에 한 줄로 저장합니다.
 
 ```sh
-npm test
+ADMIN_PASSWORD_FILE=/absolute/path/to/admin-password npm run operator -- init
+npm start
 ```
+
+브라우저에서 [http://127.0.0.1:3000](http://127.0.0.1:3000)을 열면 빈 커뮤니티로 시작합니다. 운영자 메뉴에서 초대 링크를 만들 수 있습니다. 통합 테스트는 `npm test`로 실행합니다.
 
 ## 정식 운영 배포
 
-Docker Compose와 도메인을 연결한 Linux 서버에서 실행할 수 있습니다. 기본 구성은 단일 Node.js 인스턴스, SQLite 영구 볼륨, HTTPS 프록시입니다. Caddy가 공개 인증서를 발급할 수 있도록 도메인 DNS가 서버를 가리키고 80·443 포트를 연결해야 합니다. [Caddy HTTPS 문서](https://caddyserver.com/docs/automatic-https)
+도메인을 연결한 Linux 서버에 Docker Compose로 배포합니다. 기본 구성은 Node.js 인스턴스 한 개, SQLite 영구 볼륨, HTTPS를 처리하는 Caddy입니다. DNS가 서버를 가리키고 공개 인증서 발급과 접속에 필요한 80·443 포트를 열어야 합니다. [Caddy 자동 HTTPS 문서](https://caddyserver.com/docs/automatic-https)
 
-1. `.env.example`을 `.env`로 복사합니다. `PUBLIC_HOST`에 실제 도메인, `OPERATOR_NAME`에 운영 주체, `SUPPORT_EMAIL`에 관리하는 문의 주소를 입력합니다.
-2. 운영자 초기 비밀번호를 10~128자로 정하고, 서버의 비밀 파일에 저장합니다. 기본 파일 경로는 `./secrets/admin-password`입니다. 부모 디렉터리를 운영 계정만 접근할 수 있게 두고, 비밀 파일은 컨테이너의 Node 계정인 UID 1000이 읽을 수 있어야 합니다. [Docker Compose 비밀 관리 문서](https://docs.docker.com/compose/how-tos/use-secrets/)
-3. 배포하고 HTTPS 응답을 확인합니다.
+1. `.env.example`을 `.env`로 복사합니다. `PUBLIC_HOST`에 실제 도메인, `OPERATOR_NAME`에 운영 주체, `SUPPORT_EMAIL`에 실제 문의 주소를 입력합니다.
+2. 기본 경로인 `./secrets/admin-password`에 운영자 비밀번호를 저장하거나, `ADMIN_PASSWORD_SECRET_PATH`에 서버 내 비밀 파일 경로를 지정합니다. 부모 디렉터리는 운영 계정으로 접근을 제한하고 파일은 컨테이너의 Node 계정인 UID 1000이 읽을 수 있게 설정합니다. [Docker Compose 비밀 관리 문서](https://docs.docker.com/compose/how-tos/use-secrets/)
+3. 운영 볼륨을 초기화하고 앱을 실행합니다.
 
 ```sh
-docker compose config --quiet
-docker compose up -d --build
+docker compose --profile ops config --quiet
+docker compose run --rm --no-deps --build operator init
+docker compose up -d --wait
+curl --fail --show-error "https://${PUBLIC_HOST}/healthz"
+```
+
+마지막 명령의 `PUBLIC_HOST`는 실제 도메인으로 바꾸세요. 초기화 명령을 다시 실행해도 운영자 비밀번호와 게시 데이터는 유지됩니다. 앱은 초기화된 DB에서 실행되며 시작할 때 비밀번호 파일을 읽지 않습니다. 운영자 로그인 후 **내 글과 계정**에서 복구 코드를 발급하고, **초대 및 운영**에서 한 사람당 링크를 하나씩 발급합니다. 링크의 유효기간은 7일이며 한 번 사용할 수 있습니다.
+
+기존 초대 운영 DB는 동일한 영구 볼륨에서 열면 현재 스키마로 전환됩니다. 기존 글·계정·링크는 보존됩니다. 업데이트 전에 백업하고, 새 코드에서 아래 명령으로 이미지를 다시 빌드한 뒤 상태를 확인합니다. DB 스키마까지 이전 시점으로 돌아가야 할 때는 해당 버전과 함께 업데이트 전 백업을 복원합니다.
+
+```sh
+./ops/backup.sh
+docker compose up -d --build --wait
 docker compose ps
 ```
 
-브라우저에서 HTTPS 도메인을 열고 초기 운영자 닉네임과 비밀번호로 로그인합니다. 기본 닉네임은 `운영자`입니다. 첫 로그인 때 계정 화면에서 복구 코드를 발급해 안전한 곳에 보관합니다. 메뉴의 **초대 및 운영**에서 한 사람당 초대 링크 하나를 발급합니다. 링크는 7일간 유효하며 한 번 쓰면 닫힙니다. 이후 운영자 비밀번호는 계정 화면에서 변경할 수 있습니다. 초기 비밀번호 파일의 값을 변경해도 기존 계정 비밀번호가 바뀌지 않습니다.
-
-검색엔진 노출이 필요하면 실제 콘텐츠 게시 후 `PUBLIC_INDEX=1`로 변경하고 앱을 재시작합니다. 검색엔진 설정과 별개로, 공개 게시물은 주소를 아는 사람이 열람할 수 있습니다. `/healthz`는 외부 상태 점검에 사용할 수 있습니다. 이전 버전에서 작성한 프로젝트는 서비스 글로 표시되며 기존 링크와 댓글이 이어집니다.
-
-직접 Node.js로 운영할 때는 다음 환경 변수를 사용합니다.
-
 | 환경 변수 | 용도 |
 | --- | --- |
-| `NODE_ENV=production` | 운영자 표기, HTTPS 주소 확인 및 검색엔진 설정을 활성화 |
-| `PUBLIC_ORIGIN` | 실제 HTTPS 원본 주소. 예시는 `https://community.example.com` |
+| `PUBLIC_HOST` | Compose에 지정하는 실제 도메인 |
 | `OPERATOR_NAME`, `SUPPORT_EMAIL` | 사이트에 표시되는 운영 주체와 문의처 |
-| `ADMIN_NAME`, `ADMIN_PASSWORD_FILE` | 첫 운영자 닉네임과 비밀 파일. 파일을 지원하지 않는 환경에서는 비밀 변수 `ADMIN_PASSWORD` 사용 |
-| `HOST`, `PORT` | 서버 수신 주소·포트. 기본값은 `127.0.0.1`과 `3000` |
-| `DATABASE_PATH` | 영구 디스크에 있는 SQLite 파일 경로 |
-| `PROXY_IP_HEADER` | 외부 입력을 덮어쓰는 신뢰한 프록시의 실제 클라이언트 IP 헤더. 이 옵션을 쓰는 경우 앱을 프록시 뒤에서만 접근 가능하게 구성 |
-| `PUBLIC_INDEX` | `1`이면 공개 피드와 프로젝트의 검색엔진 노출 허용 |
+| `ADMIN_NAME`, `ADMIN_PASSWORD_SECRET_PATH` | 초기화와 재설정에 사용하는 운영자 닉네임과 호스트의 비밀 파일 경로 |
+| `PUBLIC_INDEX` | 실제 콘텐츠를 게시한 뒤 검색엔진에 노출하려면 `1`로 설정하고 앱을 다시 띄움. 기본값은 `0` |
+
+Compose 없이 실행하는 경우 `NODE_ENV=production`, `PUBLIC_ORIGIN=https://실제-도메인`, `OPERATOR_NAME`, `SUPPORT_EMAIL`, 영구 디스크의 `DATABASE_PATH`를 지정합니다. 초기화·재설정 명령에는 `ADMIN_NAME`과 `ADMIN_PASSWORD_FILE`을 지정합니다. 웹 서버의 기본 수신 주소는 `127.0.0.1:3000`이며 `HOST`와 `PORT`로 바꿀 수 있습니다. `PROXY_IP_HEADER`를 사용하는 경우 프록시가 해당 헤더를 덮어써야 하며 앱에 대한 직접 접속을 제한합니다.
 
 ## 운영
 
-- **초대와 게시** — 첫 콘텐츠는 권한이 있는 제작자가 올립니다. 대표 이미지에는 공개할 권한이 있는 자료를 사용합니다.
-- **신고 검토** — 운영자는 대기 중인 신고를 검토해 완료 처리하거나 해당 글 또는 댓글을 숨길 수 있습니다. 프로젝트 숨김은 운영 화면에서 해제할 수 있습니다.
-- **계정 관리** — 회원은 현재 비밀번호로 복구 코드를 발급받거나 비밀번호를 변경할 수 있습니다. 코드는 한 번만 표시되며 재발급하거나 사용하면 이전 코드는 무효가 됩니다. 내 프로젝트를 비공개로 바꾸거나 계정을 탈퇴할 수도 있습니다.
-- **반응 확인** — 링크 열기는 로그인한 방문자별로 한 차례 집계합니다. 실제 체험 여부와 불편했던 점은 댓글로 확인할 수 있습니다.
-- **운영 정보** — 사이트의 개인정보 안내와 게시 기준은 코드가 처리하는 데이터와 운영 흐름을 설명합니다. 실제 공개 전에 운영 주체, 문의처, 배포 환경의 데이터 보관·삭제 기준을 반영해 문구를 확정합니다.
+- **콘텐츠** — 첫 글은 실제 제작자와 운영자가 올립니다. 서비스 링크, AI 소식의 원문, 라운지의 개발 경험을 각 공간에 맞게 공유합니다.
+- **신고** — 운영자는 신고 내용을 확인해 검토를 마치거나 콘텐츠를 숨길 수 있습니다. 게시글 숨김은 운영 화면에서 해제할 수 있습니다. 최근 30건의 운영 기록에서 초대 발급·취소, 신고 처리, 게시글·댓글 숨김, 게시글 복구를 확인합니다.
+- **회원 계정** — 회원은 비밀번호 변경, 복구 코드 발급, 게시글 비공개 전환, 탈퇴를 할 수 있습니다. 복구 코드는 발급 직후 한 번 표시되며 재발급하거나 사용하면 기존 코드는 만료됩니다.
+- **상태 점검** — 외부 HTTPS 모니터링에 `/healthz`를 사용합니다. 장애 시 `docker compose ps`와 `docker compose logs --tail=100 app proxy`를 확인합니다.
+- **공개 전 확인** — 실제 문의 주소에서 메일을 수신할 수 있는지 확인하고, 운영 환경의 데이터 보존·삭제 기준을 개인정보 안내에 반영합니다.
 
-### 백업
+### 운영자 비밀번호 재설정
 
-SQLite 온라인 백업을 만든 뒤 무결성을 확인하고 파일을 출력합니다. 운영 서버 밖의 접근이 통제된 보관 위치에 복사하세요.
+서버의 비밀 파일에 새 비밀번호를 기록한 뒤 아래 명령을 실행합니다. 당시 사용 중인 운영자 계정의 세션과 복구 코드는 모두 만료됩니다.
 
 ```sh
-mkdir -p backups
-umask 077
-snapshot=$(mktemp backups/community.XXXXXX)
-if docker compose exec -T app node src/backup.js > "$snapshot"; then
-  mv "$snapshot" "$snapshot.sqlite"
-else
-  rm "$snapshot"
-fi
+docker compose run --rm --no-deps operator reset-password
 ```
 
-직접 Node.js로 실행할 때는 위 명령의 `docker compose exec -T app node src/backup.js`를 `node src/backup.js /path/to/community.sqlite`로 바꿉니다. 복구할 때는 앱을 먼저 중지하고 기존 데이터베이스와 WAL·SHM 파일을 별도 보관한 뒤, 검증된 백업을 같은 경로에 놓고 앱을 시작합니다. 앱 계정의 파일 소유권을 확인하고, 설치 직후와 변경 배포 전에 백업 복구를 검증합니다.
+Compose 없이 실행할 때는 운영 DB 경로와 `ADMIN_PASSWORD_FILE`을 지정해 `npm run operator -- reset-password`를 실행합니다.
+
+### 백업과 복원
+
+```sh
+./ops/backup.sh
+```
+
+SQLite 온라인 백업과 무결성 확인을 마치면 `backups/`에 스냅샷 경로를 출력합니다. 첫 인수로 다른 저장 디렉터리를 지정할 수 있습니다. 스냅샷에는 회원과 게시 데이터가 들어 있으므로 접근을 제한한 서버 외부 보관소에 복사합니다. Compose 없이 실행할 때는 `node src/backup.js /path/to/community.sqlite`의 출력을 권한을 제한한 파일에 저장합니다.
+
+복원할 때는 아래 예시처럼 새 Compose 프로젝트의 빈 볼륨에 먼저 넣고 확인합니다. `snapshot`의 값을 검증할 실제 백업 경로로, 프로젝트 이름은 사용 중이지 않은 이름으로 바꿉니다.
+
+```sh
+snapshot=/absolute/path/to/indieforth-backup.sqlite
+export COMPOSE_PROJECT_NAME=indieforth-recovery
+docker compose run --rm --no-deps -T --entrypoint node app src/operator.js restore < "$snapshot"
+docker compose up -d --wait app
+docker compose exec -T app node -e 'fetch("http://127.0.0.1:3000/healthz").then(r => { if (!r.ok) process.exitCode = 1 })'
+```
+
+복원 시 기존 로그인 세션, 복구 코드, 미사용 초대 링크는 만료됩니다. 계정과 게시 내용은 백업 시점으로 돌아갑니다. 백업 이후 운영자 비밀번호를 변경했다면 복원 프로젝트에서 재설정합니다.
+
+운영 전환에서는 기존 프로젝트의 앱과 프록시를 중지하고 원래 볼륨을 보관합니다. 복원 프로젝트에서 `docker compose up -d --wait`를 실행한 뒤 HTTPS, 운영자 로그인, 최근 글과 댓글을 확인하고 이후 배포에도 복원 프로젝트 이름을 사용합니다. 새 프로젝트의 Caddy는 인증서를 다시 발급합니다. 설치 직후에 별도 환경에서 복원 연습을 하고, 운영 볼륨과 별도로 백업 보존 기간을 관리합니다.

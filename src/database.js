@@ -26,8 +26,8 @@ export function openDatabase(path) {
   const db = new DatabaseSync(path);
   db.function('fold_text', { deterministic: true }, value => value.normalize('NFC').toLowerCase());
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS settings (
@@ -101,6 +101,13 @@ export function openDatabase(path) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS pending_report_by_member
       ON reports(project_id, coalesce(comment_id, 0), reporter_id) WHERE resolved_at IS NULL;
+    CREATE TABLE IF NOT EXISTS audit_events (
+      id INTEGER PRIMARY KEY,
+      actor_id INTEGER NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL,
+      target_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
   db.exec('BEGIN IMMEDIATE');
   try {

@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
-import { hashNewPassword, hashPassword, nameKey, openDatabase, token, verifyPassword } from './database.js';
-import { seedDemo } from './demo.js';
+import { hashNewPassword, hashPassword, nameKey, token, verifyPassword } from './database.js';
+import { openServiceDatabase } from './service-database.js';
 import { renderPage } from './views.js';
 import { field, HttpError, projectFields, readForm, safeNext, validName, validPassword } from './inputs.js';
 import { discovery, getProject, storeProjectImage } from './projects.js';
 import { handleAccount, handleRecovery } from './account.js';
-import { pendingReports, resolveReport, submitReport } from './moderation.js';
+import { pendingReports, recentOperations, recordOperation, resolveReport, submitReport } from './moderation.js';
 import { isSpace, spaces } from './catalog.js';
 
 const spaceByPath = new Map(Object.entries(spaces).map(([kind, space]) => [space.path, kind]));
@@ -25,27 +25,9 @@ const files = new Map([
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']]
 ]);
 
-export function createCommunity({ database, admin, demo = false, origin, access = 'private', supportEmail, operatorName, indexPublic = false, proxyIpHeader }) {
+export function createCommunity({ database, admin, origin, access = 'private', supportEmail, operatorName, indexPublic = false, proxyIpHeader }) {
   const publicRead = access === 'invite';
-  const db = openDatabase(database);
-  try {
-    db.transaction(() => {
-      const mode = demo ? 'demo' : 'pilot';
-      const storedMode = db.get("SELECT value FROM settings WHERE key = 'mode'")?.value;
-      if (storedMode && storedMode !== mode) throw new Error('데모와 초대 테스트에는 별도의 데이터베이스 파일을 지정해주세요.');
-      if (!storedMode) db.run("INSERT INTO settings(key, value) VALUES ('mode', ?)", mode);
-      if (db.get('SELECT id FROM users WHERE admin = 1')) return;
-      const name = admin.name.trim();
-      if (!validName(name) || !admin.password || !validPassword(admin.password)) {
-        throw new Error('첫 실행에는 유효한 ADMIN_NAME과 10~128자의 ADMIN_PASSWORD가 필요합니다.');
-      }
-      db.run('INSERT INTO users(name, name_key, password, admin) VALUES (?, ?, ?, 1)', name, nameKey(name), hashPassword(admin.password));
-    });
-    if (demo) seedDemo(db);
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  const db = openServiceDatabase(database, admin);
 
   const attempts = new Map();
   const dummyPassword = hashPassword(token());
@@ -82,8 +64,8 @@ export function createCommunity({ database, admin, demo = false, origin, access 
     const redirect = (location, headers) => send(303, '', { Location: location, ...headers });
     let actor;
     const page = (view, model = {}, status = 200) => {
-      const canIndex = indexPublic && publicRead && !demo && status === 200 && model.canonical;
-      return send(status, renderPage(view, { actor, demo, publicRead, supportEmail, operatorName, publicOrigin, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
+      const canIndex = indexPublic && publicRead && status === 200 && model.canonical;
+      return send(status, renderPage(view, { actor, publicRead, supportEmail, operatorName, publicOrigin, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
     };
     try {
       const url = new URL(request.url, publicOrigin);
@@ -135,9 +117,13 @@ export function createCommunity({ database, admin, demo = false, origin, access 
         if (sessionId) db.run('DELETE FROM sessions WHERE id = ?', sessionId);
         return redirect(location, { 'Set-Cookie': cookieName + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + secure });
       };
-      const login = (userId, location = '/') => {
+      const login = (userId, location = '/', credentials) => {
         const session = token();
         db.transaction(() => {
+          if (credentials && !db.get('SELECT id FROM users WHERE id = ? AND name_key = ? AND password = ?',
+            userId, credentials.name_key, credentials.password)) {
+            throw new HttpError(401, '계정 정보가 바뀌었어요. 다시 로그인해주세요.');
+          }
           db.run('DELETE FROM sessions WHERE expires <= ? OR id = ?', Date.now(), sessionId);
           db.run('INSERT INTO sessions(id, user_id, expires) VALUES (?, ?, ?)', keyOf(session), userId, Date.now() + sessionLife);
         });
@@ -171,18 +157,7 @@ export function createCommunity({ database, admin, demo = false, origin, access 
         if (!validPassword(password) || !await verifyPassword(password, user?.password ?? dummyPassword) || !user) {
           return page('login', { name, next, error: '닉네임과 비밀번호를 확인해주세요.' }, 401);
         }
-        if (!db.get('SELECT id FROM users WHERE id = ? AND name_key = ? AND password = ?', user.id, user.name_key, user.password)) {
-          return page('login', { name, next, error: '계정 정보가 바뀌었어요. 다시 로그인해주세요.' }, 401);
-        }
-        return login(user.id, next);
-      }
-
-      if (post && path === '/demo' && demo) {
-        const form = await readForm(request);
-        const role = form.get('role');
-        const name = { maker: '민지', visitor: '구경꾼', admin: '데모 운영자' }[role];
-        if (typeof name !== 'string') throw new HttpError(400, '데모 계정을 골라주세요.');
-        return login(db.get('SELECT id FROM users WHERE name_key = ?', nameKey(name)).id);
+        return login(user.id, next, user);
       }
 
       const inviteMatch = path.match(/^\/join\/([a-f0-9]{64})$/);
@@ -341,11 +316,11 @@ export function createCommunity({ database, admin, demo = false, origin, access 
                 WHERE c.project_id = p.id AND c.hidden = 0 AND parent.hidden = 0) AS replies
             FROM projects p ORDER BY p.id DESC
           `);
-          return page('admin', { invites, stats, reports: pendingReports(db) });
+          return page('admin', { invites, stats, reports: pendingReports(db), operations: recentOperations(db) });
         }
         const report = path.match(/^\/admin\/reports\/(\d+)\/resolve$/);
         if (post && report) {
-          await resolveReport(db, request, report[1], requireActiveSession);
+          await resolveReport(db, request, report[1], actor.id, requireActiveSession);
           return redirect('/admin#reports');
         }
         const reportImage = path.match(/^\/admin\/reports\/(\d+)\/image$/);
@@ -358,24 +333,41 @@ export function createCommunity({ database, admin, demo = false, origin, access 
           return send(200, Buffer.from(image.image), { 'Content-Type': image.type });
         }
         if (post && path === '/admin/invites') {
-          const result = db.run('INSERT INTO invites(code, expires) VALUES (?, ?)', token(), Date.now() + 7 * day);
+          const result = db.transaction(() => {
+            requireActiveSession();
+            const invite = db.run('INSERT INTO invites(code, expires) VALUES (?, ?)', token(), Date.now() + 7 * day);
+            recordOperation(db, actor.id, 'invite.created', invite.lastInsertRowid);
+            return invite;
+          });
           return redirect('/admin#invite-' + result.lastInsertRowid);
         }
         const revoke = path.match(/^\/admin\/invites\/(\d+)\/revoke$/);
         if (post && revoke) {
-          db.run('UPDATE invites SET code = NULL WHERE id = ?', revoke[1]);
+          db.transaction(() => {
+            requireActiveSession();
+            const invite = db.run('UPDATE invites SET code = NULL WHERE id = ? AND code IS NOT NULL AND expires > ?', revoke[1], Date.now());
+            if (invite.changes) recordOperation(db, actor.id, 'invite.revoked', revoke[1]);
+          });
           return redirect('/admin');
         }
         const hide = path.match(/^\/admin\/(projects|comments)\/(\d+)\/hide$/);
         if (post && hide) {
           const table = hide[1];
-          const result = db.run('UPDATE ' + table + ' SET hidden = 1 WHERE id = ?', hide[2]);
-          if (!result.changes) throw new HttpError(404, '숨길 글을 찾을 수 없어요.');
+          db.transaction(() => {
+            requireActiveSession();
+            const result = db.run('UPDATE ' + table + ' SET hidden = 1 WHERE id = ? AND hidden = 0', hide[2]);
+            if (!result.changes) throw new HttpError(404, '숨길 글을 찾을 수 없어요.');
+            recordOperation(db, actor.id, table === 'projects' ? 'project.hidden' : 'comment.hidden', hide[2]);
+          });
           return redirect('/admin');
         }
         const restore = path.match(/^\/admin\/projects\/(\d+)\/restore$/);
         if (post && restore) {
-          db.run('UPDATE projects SET hidden = 0 WHERE id = ?', restore[1]);
+          db.transaction(() => {
+            requireActiveSession();
+            const result = db.run('UPDATE projects SET hidden = 0 WHERE id = ? AND hidden = 1', restore[1]);
+            if (result.changes) recordOperation(db, actor.id, 'project.restored', restore[1]);
+          });
           return redirect('/admin');
         }
       }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
@@ -144,18 +145,35 @@ test('project edits survive a server restart', async t => {
   }
 });
 
-test('a demo database cannot be opened as an invitation pilot', async () => {
+test('a retired demo database cannot be opened or migrated', async () => {
   const directory = await mkdtemp(joinPath(tmpdir(), 'sseobollae-mode-'));
   try {
     const database = joinPath(directory, 'shared.sqlite');
-    createCommunity({ database, demo: true, admin: { name: '데모 운영자', password: 'demo-password-for-test' } }).close();
+    const retired = new DatabaseSync(database);
+    retired.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('mode', 'demo')");
+    retired.close();
     assert.throws(() => createCommunity({
       database,
-      admin: { name: '운영자', password: 'pilot-password-for-test' }
-    }), /별도의 데이터베이스/);
+      admin: { name: '운영자', password: 'operator-test-password' }
+    }), /데모 데이터베이스/);
+    const result = new DatabaseSync(database, { readOnly: true });
+    assert.equal(result.prepare("SELECT count(*) AS count FROM sqlite_master WHERE name = 'users'").get().count, 0);
+    result.close();
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('the public service starts with an empty community and no automatic sign-in', async t => {
+  const { request } = await start(t, { access: 'invite' });
+  const home = await request('/');
+  assert.equal(home.status, 200);
+  const html = await home.text();
+  assert.match(html, /메이커 라운지[\s\S]*첫 이야기를 남겨/);
+  const write = await request('/projects/new?kind=lounge');
+  assert.equal(write.headers.get('location'), '/login?next=%2Fprojects%2Fnew%3Fkind%3Dlounge');
+  assert.doesNotMatch(await (await request('/login')).text(), /데모|방문자로 시작/);
+  assert.equal((await request('/demo', { data: { role: 'admin' } })).status, 404);
 });
 
 test('public discovery searches project text and preserves the surrounding filters', async t => {
@@ -228,6 +246,16 @@ test('operators can resolve a member report without concealing unrelated content
   assert.equal((await request(resolve, { cookie: visitor, data: { outcome: 'hide' } })).status, 403);
   assert.equal((await request(resolve, { cookie: admin, data: { outcome: 'hide' } })).status, 303);
   assert.equal((await request(detail, { cookie: visitor })).status, 404);
+  assert.equal((await request(resolve, { cookie: admin, data: { outcome: 'hide' } })).status, 303);
+  assert.equal((await request('/admin' + detail + '/restore', { cookie: admin, data: {} })).status, 303);
+  assert.equal((await request(detail, { cookie: visitor })).status, 200);
+  const operations = (await (await request('/admin', { cookie: admin })).text()).split('id="operations"')[1];
+  assert.match(operations, /신고 처리 · 콘텐츠 숨김/);
+  assert.match(operations, /글 #\d+/);
+  assert.match(operations, /게시글 숨김 해제/);
+  assert.match(operations, /초대 링크 발급/);
+  assert.equal(operations.match(/신고 처리 · 콘텐츠 숨김/g).length, 1);
+  assert.doesNotMatch(operations, /링크를 확인해주세요|[a-f0-9]{64}/);
 });
 
 test('an account recovery code expires after use and invalidates prior sessions', async t => {
@@ -280,7 +308,7 @@ test('services, AI news, and maker discussions have distinct public feeds and wr
   assert.doesNotMatch(aiFeed, /여행 영수증 나누기|첫 사용자 어디서 만났어요/);
   assert.match(await (await request('/services')).text(), /여행 영수증 나누기/);
   assert.match(await (await request('/makers')).text(), /첫 사용자 어디서 만났어요/);
-  assert.match(await (await request('/')).text(), /서비스 둘러보기[\s\S]*AI 소식[\s\S]*메이커 라운지/);
+  assert.match(await (await request('/')).text(), /id="home-makers"[\s\S]*id="home-services"[\s\S]*id="home-news"/);
   assert.equal((await request(news.headers.get('location') + '/try')).headers.get('location'), 'https://example.org/news');
   const thread = lounge.headers.get('location');
   assert.equal((await request(thread + '/try')).status, 404);

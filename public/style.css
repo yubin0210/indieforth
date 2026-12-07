@@ -238,10 +238,6 @@ input::file-selector-button { border: 1px solid #cbd7ed; border-radius: 6px; bac
 .auth-card .under-link { display: inline-block; margin-top: 14px; }
 .auth-links { display: flex; flex-wrap: wrap; gap: 8px 15px; margin-top: 15px; color: var(--blue-dark); font-size: 14px; }
 .auth-links a:hover { text-decoration: underline; }
-.demo-entry { margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--line); }
-.demo-entry h2 { font-size: 19px; }
-.demo-entry p { margin: 5px 0 8px; color: var(--muted); }
-.demo-entry form { display: flex; flex-wrap: wrap; gap: 6px; }
 .detail-page, .account-page { max-width: 1050px; padding-bottom: 48px; }
 .detail-grid { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(225px, 30%); gap: 13px; }
 .detail h1 { margin: 9px 0 10px; font-size: clamp(29px, 4.4vw, 44px); }
@@ -260,7 +256,6 @@ input::file-selector-button { border: 1px solid #cbd7ed; border-radius: 6px; bac
 .usage p { margin-top: 3px; }
 .usage .icon, .project-report .icon { width: 16px; height: 16px; }
 .destination { display: block; margin-top: 6px; text-align: center; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.demo-disclosure { color: var(--muted); font-size: 13px; margin-bottom: 9px; }
 .share-box { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 9px; }
 .share-box:first-child { border: 0; margin: 0; padding: 0; }
 .share-box summary { display: flex; align-items: center; gap: 5px; color: #2a50b8; font-size: 14px; font-weight: 740; }
@@ -329,7 +324,7 @@ th a:hover { text-decoration: underline; }
 @media (max-width: 960px) {
   .wrap { width: calc(100% - 44px); }
   .community-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .services-section { grid-column: 1 / -1; }
+  .makers-section { grid-column: 1 / -1; }
   .home-section .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .report-actions { flex: 0 1 auto; }
@@ -368,7 +363,7 @@ th a:hover { text-decoration: underline; }
   .home-search { margin: 12px 0 19px; }
   .search-box input { font-size: 15px; }
   .community-columns, .card-grid, .home-section .card-grid { grid-template-columns: 1fr; gap: 16px; }
-  .services-section { grid-column: auto; }
+  .makers-section { grid-column: auto; }
   .space-head { padding-top: 3px; flex-wrap: wrap; align-items: center; }
   .space-head .button { min-height: 39px; font-size: 14px; }
   .discovery-form { grid-template-columns: 1fr; }

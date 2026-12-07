@@ -35,7 +35,11 @@ export async function handleAccount({ request, db, path, post, actor, page, redi
   const listing = path.match(/^\/account\/projects\/(\d+)\/(withdraw|restore)$/);
   if (listing) {
     const [, id, action] = listing;
-    const result = db.run('UPDATE projects SET withdrawn = ? WHERE id = ? AND author_id = ? AND hidden = 0', Number(action === 'withdraw'), id, actor.id);
+    const result = db.transaction(() => {
+      requireActiveSession();
+      return db.run('UPDATE projects SET withdrawn = ? WHERE id = ? AND author_id = ? AND hidden = 0',
+        Number(action === 'withdraw'), id, actor.id);
+    });
     if (!result.changes) throw new HttpError(404, '관리할 수 있는 프로젝트를 찾을 수 없어요.');
     return redirect('/account#my-projects');
   }
@@ -66,7 +70,7 @@ export async function handleAccount({ request, db, path, post, actor, page, redi
       if (result.changes) db.run('DELETE FROM sessions WHERE user_id = ?', actor.id);
       return result.changes;
     });
-    return changed ? login(actor.id, '/account?changed=1') : problem('계정 정보가 바뀌었어요. 다시 로그인해주세요.');
+    return changed ? login(actor.id, '/account?changed=1', { name_key: user.name_key, password }) : problem('계정 정보가 바뀌었어요. 다시 로그인해주세요.');
   }
 
   if (actor.admin) throw new HttpError(403, '운영자 계정은 운영 서버에서 관리할 수 있어요.');
