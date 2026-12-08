@@ -1,5 +1,7 @@
 import { token, hashNewPassword, nameKey, verifyPassword } from './database.js';
 import { readForm, field, validName, validPassword, HttpError } from './inputs.js';
+import { deleteMakerProfile } from './maker-profiles.js';
+import { deleteMemberTrials } from './trials.js';
 
 export async function handleRecovery({ request, db, post, page, redirect, rateLimit, keyOf, clearSession }) {
   if (!post) return page('recover');
@@ -84,6 +86,11 @@ export async function handleAccount({ request, db, path, post, actor, page, redi
     if (!result.changes) return false;
     db.run('DELETE FROM sessions WHERE user_id = ?', actor.id);
     db.run('DELETE FROM visits WHERE user_id = ?', actor.id);
+    deleteMakerProfile(db, actor.id);
+    deleteMemberTrials(db, actor.id);
+    db.run('DELETE FROM member_activity WHERE recipient_id = ? OR actor_id = ?', actor.id, actor.id);
+    db.run('DELETE FROM service_support WHERE user_id = ?', actor.id);
+    db.run('DELETE FROM maker_work WHERE project_id IN (SELECT id FROM projects WHERE author_id = ?)', actor.id);
     db.run("UPDATE reports SET note = '' WHERE reporter_id = ?", actor.id);
     db.run("UPDATE comments SET body = '', hidden = 1 WHERE author_id = ?", actor.id);
     db.run(`

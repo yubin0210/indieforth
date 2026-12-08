@@ -95,6 +95,70 @@ test('an invite is single-use and returning members can sign in', async t => {
   assert.ok(login.headers.get('set-cookie'));
 });
 
+test('a visitor can sign up without an invite and continue publishing as a member', async t => {
+  const { request, join, invite } = await start(t, { access: 'open' });
+  const home = await request('/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /href="\/signup"[^>]*>회원가입/);
+
+  const next = '/projects/new?kind=lounge';
+  const login = await request(next);
+  assert.equal(login.headers.get('location'), '/login?next=' + encodeURIComponent(next));
+  const signupPath = '/signup?next=' + encodeURIComponent(next);
+  assert.match(await (await request(login.headers.get('location'))).text(), /href="\/signup\?next=%2Fprojects%2Fnew%3Fkind%3Dlounge"/);
+  const form = await request(signupPath);
+  assert.equal(form.status, 200);
+  assert.match(await form.text(), /action="\/signup"[\s\S]*name="next" value="\/projects\/new\?kind=lounge"/);
+
+  const credentials = { name: '공개 가입 회원', password: 'test-password-for-members' };
+  const signedUp = await request('/signup', { data: { ...credentials, next } });
+  assert.equal(signedUp.status, 303);
+  assert.equal(signedUp.headers.get('location'), next);
+  const session = signedUp.headers.get('set-cookie');
+  assert.match(session, /HttpOnly; SameSite=Lax/);
+  const cookie = session.split(';')[0];
+  assert.equal((await request('/admin', { cookie })).status, 403);
+  assert.equal((await request(next, { cookie })).status, 200);
+  const posted = await request('/projects', { cookie, data: {
+    kind: 'lounge', title: '가입하고 남긴 첫 글', description: '첫 배포에서 배운 점이에요.', category: 'build'
+  } });
+  assert.equal(posted.status, 303);
+  const thread = posted.headers.get('location');
+  assert.equal((await request(thread)).status, 200);
+  assert.match(await (await request(thread)).text(), /href="\/signup\?next=%2Fprojects%2F\d+%23discussion"/);
+  assert.equal((await request(thread + '/comments', { cookie, data: { body: '첫 댓글이에요.' } })).status, 303);
+  assert.equal((await request(thread + '/comments', { data: { body: '비회원 댓글' } })).headers.get('location'), '/login');
+  assert.equal((await request('/logout', { cookie, data: {} })).status, 303);
+  assert.equal((await request('/login', { data: credentials })).status, 303);
+
+  const oldInvite = await invite();
+  assert.ok((await join('링크로 가입한 회원', oldInvite)).cookie);
+  assert.equal((await join('다시 사용한 회원', oldInvite)).response.status, 410);
+});
+
+test('public signup validates fields, safely handles duplicate nicknames, and accepts only local return paths', async t => {
+  const { request } = await start(t, { access: 'open' });
+  const details = { name: 'Maker', password: 'test-password-for-members' };
+  assert.equal((await request('/signup', { data: details, origin: 'https://example.org' })).status, 403);
+  assert.equal((await request('/signup', { data: { ...details, password: 'short' } })).status, 422);
+  assert.equal((await request('/signup', { data: { ...details, name: '<Maker>' } })).status, 422);
+
+  const responses = await Promise.all([
+    request('/signup', { data: { ...details, next: '//example.org/private' } }),
+    request('/signup', { data: { ...details, name: 'Ｍａｋｅｒ', next: 'https://example.org/private' } })
+  ]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [303, 409]);
+  const created = responses.find(response => response.status === 303);
+  const duplicate = responses.find(response => response.status === 409);
+  assert.equal(created.headers.get('location'), '/account?welcome=1');
+  assert.equal(duplicate.headers.get('set-cookie'), null);
+  assert.match(await duplicate.text(), /이미 사용 중인 닉네임/);
+
+  const cookie = created.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request('/signup', { cookie, data: { ...details, name: 'SecondMaker' } })).headers.get('location'), '/account');
+  assert.equal((await request('/signup', { data: { ...details, name: 'SecondMaker' } })).status, 303);
+});
+
 test('the server validates submitted data and bounds access to moderation', async t => {
   const { request, admin, join } = await start(t);
   const { cookie: maker } = await join('만든사람');
@@ -317,4 +381,89 @@ test('services, AI news, and maker discussions have distinct public feeds and wr
   const reply = await request(thread + '/comments', { cookie: reader, data: {body:'저는 커뮤니티에서 만났어요.', parent} });
   assert.equal(reply.status, 303);
   assert.match(await (await request(thread)).text(), /저는 커뮤니티에서 만났어요/);
+});
+
+test('members discover services by platform, signal support, and see applied feedback', async t => {
+  const { request, join } = await start(t, { access: 'invite' });
+  const { cookie: maker } = await join('서비스 만든이');
+  const { cookie: reviewer } = await join('서비스 검토자');
+  const link = (await request('/projects', { data: { ...project, platform: 'android', stage: 'beta' }, cookie: maker })).headers.get('location');
+  await request('/projects', { data: { ...project, title: '웹 전용 영수증', platform: 'web', stage: 'live' }, cookie: maker });
+  const filtered = await (await request('/services?platform=android&stage=beta&sort=visited')).text();
+  assert.match(filtered, /여행 영수증 나누기/);
+  assert.doesNotMatch(filtered, /웹 전용 영수증/);
+  assert.equal((await request(link + '/support', { cookie: maker, data: { enabled: '1' } })).status, 403);
+  assert.equal((await request(link + '/support', { cookie: reviewer, data: { enabled: '1' } })).status, 303);
+  assert.equal((await request(link + '/support', { cookie: reviewer, data: { enabled: '1' } })).status, 303);
+  const response = await request(link + '/comments', { cookie: reviewer, data: { body: '영수증 사진에서도 금액을 읽어 주세요.', feedback: 'idea' } });
+  const comment = response.headers.get('location').split('#comment-')[1];
+  assert.equal((await request(link + '/feedback', { cookie: reviewer, data: { comment, applied: '1' } })).status, 403);
+  assert.equal((await request(link + '/feedback', { cookie: maker, data: { comment, applied: '1' } })).status, 303);
+  const detail = await (await request(link)).text();
+  assert.match(detail, /안드로이드/);
+  assert.match(detail, /베타/);
+  assert.match(detail, /응원 1/);
+  assert.match(detail, /아이디어[\s\S]*반영했어요/);
+});
+
+test('a maker turns a peer suggestion into a public result linked to their service', async t => {
+  const { request, join } = await start(t, { access: 'invite' });
+  const { cookie: maker } = await join('라운지 제작자');
+  const { cookie: peer } = await join('라운지 동료');
+  const service = (await request('/projects', { data: project, cookie: maker })).headers.get('location');
+  const serviceId = service.split('/').at(-1);
+  const form = { kind: 'lounge', title: '첫 결제 방식을 고민 중이에요', description: '건별 결제와 구독 사이에서 고민입니다.', category: 'business', question: '첫 사용자에게 어떤 방식으로 물어볼까요?', service: serviceId };
+  assert.equal((await request('/projects', { data: form, cookie: peer })).status, 422);
+  const thread = (await request('/projects', { data: form, cookie: maker })).headers.get('location');
+  assert.match(await (await request('/makers?focus=help')).text(), /첫 결제 방식을 고민 중이에요/);
+  assert.match(await (await request(service)).text(), /첫 결제 방식을 고민 중이에요/);
+  assert.equal((await request(thread + '/outcome', { cookie: maker, data: { result: '먼저 확인했어요.' } })).status, 409);
+  const own = (await request(thread + '/comments', { cookie: maker, data: { body: '스스로 쓴 메모' } })).headers.get('location').split('#comment-')[1];
+  assert.equal((await request(thread + '/choose', { cookie: maker, data: { comment: own } })).status, 422);
+  const suggestion = (await request(thread + '/comments', { cookie: peer, data: { body: '실제 사용자에게 먼저 물어보세요.' } })).headers.get('location').split('#comment-')[1];
+  assert.equal((await request(thread + '/choose', { cookie: peer, data: { comment: suggestion } })).status, 403);
+  assert.equal((await request(thread + '/choose', { cookie: maker, data: { comment: suggestion } })).status, 303);
+  assert.match(await (await request(thread)).text(), /실행 중/);
+  assert.equal((await request(thread + '/outcome', { cookie: maker, data: { result: '두 사용자에게 물어보고 건별 결제부터 시작했어요.' } })).status, 303);
+  assert.match(await (await request(thread)).text(), /두 사용자에게 물어보고 건별 결제부터 시작했어요/);
+  assert.match(await (await request('/makers?focus=resolved')).text(), /첫 결제 방식을 고민 중이에요/);
+  await request('/account' + service + '/withdraw', { cookie: maker, data: {} });
+  assert.doesNotMatch(await (await request(thread)).text(), /관련 서비스/);
+  assert.match(await (await request(thread + '/edit', { cookie: maker })).text(), /여행 영수증 나누기 · 비공개/);
+  assert.equal((await request(thread + '/edit', { cookie: maker, data: { ...form, description: '상황을 조금 더 설명했어요.' } })).status, 303);
+  await request('/account' + service + '/restore', { cookie: maker, data: {} });
+  assert.match(await (await request(thread)).text(), /관련 서비스[\s\S]*여행 영수증 나누기/);
+  await request('/account' + thread + '/withdraw', { cookie: maker, data: {} });
+  assert.doesNotMatch(await (await request(service)).text(), /첫 결제 방식을 고민 중이에요/);
+  assert.equal((await request(thread)).status, 404);
+});
+
+test('activity informs the right makers and hides withdrawn or moderated content', async t => {
+  const { request, admin, join } = await start(t, { access: 'invite' });
+  const { cookie: maker } = await join('소식 받는 메이커');
+  const { cookie: reviewer } = await join('소식 받는 동료');
+  const { cookie: stranger } = await join('상관 없는 회원');
+  const thread = (await request('/projects', { cookie: maker, data: {
+    kind: 'lounge', title: '결제 실험', description: '결제 페이지 두 가지를 고민 중입니다.',
+    category: 'business', question: '어떤 것을 먼저 볼까요?'
+  }})).headers.get('location');
+  const comment = (await request(thread + '/comments', { cookie: reviewer, data: { body: '먼저 하나로 시작해 보세요.' } })).headers.get('location');
+  const commentId = comment.split('#comment-')[1];
+  assert.equal((await request('/activity')).headers.get('location'), '/login?next=%2Factivity');
+  assert.match(await (await request('/activity', { cookie: maker })).text(), /댓글이 달렸어요[\s\S]*결제 실험/);
+  assert.doesNotMatch(await (await request('/activity', { cookie: stranger })).text(), /결제 실험/);
+  await request(thread + '/choose', { cookie: maker, data: { comment: commentId } });
+  await request(thread + '/choose', { cookie: maker, data: { comment: commentId } });
+  const received = await (await request('/activity', { cookie: reviewer })).text();
+  assert.equal(received.match(/내 제안이 선택됐어요/g).length, 1);
+  assert.equal((await request('/activity/read', { cookie: reviewer, data: {} })).status, 303);
+  assert.match(await (await request('/activity', { cookie: reviewer })).text(), /새 소식 0/);
+  await request('/admin/comments/' + commentId + '/hide', { cookie: admin, data: {} });
+  assert.doesNotMatch(await (await request('/activity', { cookie: maker })).text(), /결제 실험/);
+  assert.equal((await request(thread + '/edit', { cookie: maker, data: {
+    kind: 'lounge', title: '결제 실험 업데이트', description: '공개 질문을 닫았습니다.', category: 'business'
+  }})).status, 303);
+  assert.doesNotMatch(await (await request(thread)).text(), /id="maker-work"/);
+  await request('/account' + thread + '/withdraw', { cookie: maker, data: {} });
+  assert.doesNotMatch(await (await request('/activity', { cookie: reviewer })).text(), /결제 실험/);
 });

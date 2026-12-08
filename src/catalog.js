@@ -39,3 +39,7 @@ export const spaces = {
 };
 
 export const isSpace = kind => Object.hasOwn(spaces, kind);
+
+export const servicePlatforms = { web: '웹', android: '안드로이드', ios: 'iOS', desktop: '데스크톱', repository: '오픈소스' };
+export const serviceStages = { building: '개발 중', beta: '베타', live: '출시' };
+export const feedbackKinds = { idea: '아이디어', bug: '버그 제보', question: '질문' };
