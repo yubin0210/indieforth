@@ -63,7 +63,7 @@ function form({ service, services = [], values = {}, error }, { escape, icon }) 
       '<button type="submit" class="button dark">모집 글 올리기</button></div></form>') + '</section></div>';
 }
 
-function participation({ actor, trial, participant, offerServices }, owner, path, escape) {
+function participation({ actor, trial, participant, offerServices, publicSignup }, owner, path, escape) {
   if (owner) {
     return '<form method="post" action="' + path + '/close"><input type="hidden" name="state" value="' +
       (trial.closed_at !== null ? 'open' : 'closed') + '"><button class="button secondary" type="submit">' +
@@ -81,7 +81,8 @@ function participation({ actor, trial, participant, offerServices }, owner, path
       '<form method="post" action="' + path + '/leave"><button class="text-button" type="submit">참여 취소</button></form>';
   }
   if (trial.closed_at !== null || trial.joined >= trial.slots) return '';
-  if (!actor) return '<a class="button dark" href="/login?next=' + encodeURIComponent(path) + '">로그인하고 참여하기</a>';
+  if (!actor) return '<a class="button dark" href="/login?next=' + encodeURIComponent(path) + '">로그인하고 참여하기</a>' +
+    (publicSignup ? '<a class="text-link" href="/signup?next=' + encodeURIComponent(path) + '">회원가입</a>' : '');
   const offerPicker = offerServices.length ? '<label>상호 리뷰를 받을 내 서비스 (선택)<select name="offer_service_id" aria-describedby="offer-help">' +
     '<option value="">상호 리뷰 없이 참여</option>' + offerServices.map(service =>
       '<option value="' + service.id + '">' + escape(service.title) + '</option>').join('') + '</select></label>' +

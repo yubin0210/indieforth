@@ -95,6 +95,70 @@ test('an invite is single-use and returning members can sign in', async t => {
   assert.ok(login.headers.get('set-cookie'));
 });
 
+test('a visitor can sign up without an invite and continue publishing as a member', async t => {
+  const { request, join, invite } = await start(t, { access: 'open' });
+  const home = await request('/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /href="\/signup"[^>]*>회원가입/);
+
+  const next = '/projects/new?kind=lounge';
+  const login = await request(next);
+  assert.equal(login.headers.get('location'), '/login?next=' + encodeURIComponent(next));
+  const signupPath = '/signup?next=' + encodeURIComponent(next);
+  assert.match(await (await request(login.headers.get('location'))).text(), /href="\/signup\?next=%2Fprojects%2Fnew%3Fkind%3Dlounge"/);
+  const form = await request(signupPath);
+  assert.equal(form.status, 200);
+  assert.match(await form.text(), /action="\/signup"[\s\S]*name="next" value="\/projects\/new\?kind=lounge"/);
+
+  const credentials = { name: '공개 가입 회원', password: 'test-password-for-members' };
+  const signedUp = await request('/signup', { data: { ...credentials, next } });
+  assert.equal(signedUp.status, 303);
+  assert.equal(signedUp.headers.get('location'), next);
+  const session = signedUp.headers.get('set-cookie');
+  assert.match(session, /HttpOnly; SameSite=Lax/);
+  const cookie = session.split(';')[0];
+  assert.equal((await request('/admin', { cookie })).status, 403);
+  assert.equal((await request(next, { cookie })).status, 200);
+  const posted = await request('/projects', { cookie, data: {
+    kind: 'lounge', title: '가입하고 남긴 첫 글', description: '첫 배포에서 배운 점이에요.', category: 'build'
+  } });
+  assert.equal(posted.status, 303);
+  const thread = posted.headers.get('location');
+  assert.equal((await request(thread)).status, 200);
+  assert.match(await (await request(thread)).text(), /href="\/signup\?next=%2Fprojects%2F\d+%23discussion"/);
+  assert.equal((await request(thread + '/comments', { cookie, data: { body: '첫 댓글이에요.' } })).status, 303);
+  assert.equal((await request(thread + '/comments', { data: { body: '비회원 댓글' } })).headers.get('location'), '/login');
+  assert.equal((await request('/logout', { cookie, data: {} })).status, 303);
+  assert.equal((await request('/login', { data: credentials })).status, 303);
+
+  const oldInvite = await invite();
+  assert.ok((await join('링크로 가입한 회원', oldInvite)).cookie);
+  assert.equal((await join('다시 사용한 회원', oldInvite)).response.status, 410);
+});
+
+test('public signup validates fields, safely handles duplicate nicknames, and accepts only local return paths', async t => {
+  const { request } = await start(t, { access: 'open' });
+  const details = { name: 'Maker', password: 'test-password-for-members' };
+  assert.equal((await request('/signup', { data: details, origin: 'https://example.org' })).status, 403);
+  assert.equal((await request('/signup', { data: { ...details, password: 'short' } })).status, 422);
+  assert.equal((await request('/signup', { data: { ...details, name: '<Maker>' } })).status, 422);
+
+  const responses = await Promise.all([
+    request('/signup', { data: { ...details, next: '//example.org/private' } }),
+    request('/signup', { data: { ...details, name: 'Ｍａｋｅｒ', next: 'https://example.org/private' } })
+  ]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [303, 409]);
+  const created = responses.find(response => response.status === 303);
+  const duplicate = responses.find(response => response.status === 409);
+  assert.equal(created.headers.get('location'), '/account?welcome=1');
+  assert.equal(duplicate.headers.get('set-cookie'), null);
+  assert.match(await duplicate.text(), /이미 사용 중인 닉네임/);
+
+  const cookie = created.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request('/signup', { cookie, data: { ...details, name: 'SecondMaker' } })).headers.get('location'), '/account');
+  assert.equal((await request('/signup', { data: { ...details, name: 'SecondMaker' } })).status, 303);
+});
+
 test('the server validates submitted data and bounds access to moderation', async t => {
   const { request, admin, join } = await start(t);
   const { cookie: maker } = await join('만든사람');

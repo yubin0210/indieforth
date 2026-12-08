@@ -30,7 +30,8 @@ const files = new Map([
 ]);
 
 export function createCommunity({ database, admin, origin, access = 'private', supportEmail, operatorName, indexPublic = false, proxyIpHeader }) {
-  const publicRead = access === 'invite';
+  const publicSignup = access === 'open';
+  const publicRead = publicSignup || access === 'invite';
   const db = openServiceDatabase(database, admin);
 
   const attempts = new Map();
@@ -70,7 +71,7 @@ export function createCommunity({ database, admin, origin, access = 'private', s
     const page = (view, model = {}, status = 200) => {
       const canIndex = indexPublic && publicRead && status === 200 && model.canonical;
       const unread = actor && view !== 'error' ? unreadActivity(db, actor.id) : 0;
-      return send(status, renderPage(view, { actor, publicRead, supportEmail, operatorName, publicOrigin, unread, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
+      return send(status, renderPage(view, { actor, publicRead, publicSignup, supportEmail, operatorName, publicOrigin, unread, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
     };
     try {
       const url = new URL(request.url, publicOrigin);
@@ -84,7 +85,7 @@ export function createCommunity({ database, admin, origin, access = 'private', s
       if (post && request.headers.origin !== publicOrigin) throw new HttpError(403, '이 페이지에서 다시 시도해주세요.');
       if (!post && path === '/robots.txt') {
         const rules = indexPublic && publicRead
-          ? 'User-agent: *\nDisallow: /admin\nDisallow: /account\nDisallow: /following\nDisallow: /activity\nDisallow: /login\nDisallow: /recover\nDisallow: /join\nSitemap: ' + publicOrigin + '/sitemap.xml\n'
+          ? 'User-agent: *\nDisallow: /admin\nDisallow: /account\nDisallow: /following\nDisallow: /activity\nDisallow: /login\nDisallow: /signup\nDisallow: /recover\nDisallow: /join\nSitemap: ' + publicOrigin + '/sitemap.xml\n'
           : 'User-agent: *\nDisallow: /\n';
         return send(200, rules, { 'Content-Type': 'text/plain; charset=utf-8' });
       }
@@ -122,17 +123,23 @@ export function createCommunity({ database, admin, origin, access = 'private', s
         if (sessionId) db.run('DELETE FROM sessions WHERE id = ?', sessionId);
         return redirect(location, { 'Set-Cookie': cookieName + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + secure });
       };
-      const login = (userId, location = '/', credentials) => {
+      const createSession = userId => {
         const session = token();
-        db.transaction(() => {
+        db.run('DELETE FROM sessions WHERE expires <= ? OR id = ?', Date.now(), sessionId);
+        db.run('INSERT INTO sessions(id, user_id, expires) VALUES (?, ?, ?)', keyOf(session), userId, Date.now() + sessionLife);
+        return session;
+      };
+      const signedIn = (session, location) =>
+        redirect(location, { 'Set-Cookie': cookieName + '=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + sessionLife / 1000 + secure });
+      const login = (userId, location, credentials) => {
+        const session = db.transaction(() => {
           if (credentials && !db.get('SELECT id FROM users WHERE id = ? AND name_key = ? AND password = ?',
             userId, credentials.name_key, credentials.password)) {
             throw new HttpError(401, '계정 정보가 바뀌었어요. 다시 로그인해주세요.');
           }
-          db.run('DELETE FROM sessions WHERE expires <= ? OR id = ?', Date.now(), sessionId);
-          db.run('INSERT INTO sessions(id, user_id, expires) VALUES (?, ?, ?)', keyOf(session), userId, Date.now() + sessionLife);
+          return createSession(userId);
         });
-        return redirect(location, { 'Set-Cookie': cookieName + '=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + sessionLife / 1000 + secure });
+        return signedIn(session, location);
       };
       const requireActiveSession = () => {
         if (!actor || !db.get('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND expires > ?', sessionId, actor.id, Date.now())) {
@@ -171,28 +178,42 @@ export function createCommunity({ database, admin, origin, access = 'private', s
       }
 
       const inviteMatch = path.match(/^\/join\/([a-f0-9]{64})$/);
-      if (inviteMatch) {
-        const code = inviteMatch[1];
-        const getInvite = () => db.get('SELECT id FROM invites WHERE code = ? AND expires > ?', code, Date.now());
-        if (!getInvite()) throw new HttpError(410, '이미 사용했거나 만료된 초대 링크입니다.');
-        if (!post) return page('join', { code });
+      if (inviteMatch || (publicSignup && path === '/signup')) {
+        const code = inviteMatch?.[1];
+        const view = code ? 'join' : 'signup';
+        const getInvite = () => {
+          const invite = db.get('SELECT id FROM invites WHERE code = ? AND expires > ?', code, Date.now());
+          if (!invite) throw new HttpError(410, '이미 사용했거나 만료된 초대 링크입니다.');
+          return invite;
+        };
+        if (code) getInvite();
+        const queryNext = code ? '/' : safeNext(url.searchParams.get('next'));
+        if (!post) {
+          if (actor && !code) return redirect(queryNext === '/' ? '/account' : queryNext);
+          return page(view, { code, next: queryNext });
+        }
         authLimit();
         const form = await readForm(request);
-        const name = (form.get('name') ?? '').trim();
-        const password = form.get('password') ?? '';
-        if (!validName(name) || password.length < 10 || password.length > 128) {
-          return page('join', { name, code, error: '닉네임은 2~24자, 비밀번호는 10~128자로 입력해주세요.' }, 422);
+        const next = code ? '/' : safeNext(field(form, 'next'));
+        if (actor && !code) return redirect(next === '/' ? '/account' : next);
+        const name = field(form, 'name').trim();
+        const password = field(form, 'password');
+        if (!validName(name) || !validPassword(password)) {
+          return page(view, { name, code, next, error: '닉네임은 2~24자(문자·숫자·공백과 . _ -), 비밀번호는 10~128자로 입력해주세요.' }, 422);
         }
         const passwordHash = await hashNewPassword(password);
-        const result = db.transaction(() => {
-          const invite = getInvite();
-          if (!invite) throw new HttpError(410, '이미 사용했거나 만료된 초대 링크입니다.');
-          if (db.get('SELECT id FROM users WHERE name_key = ?', nameKey(name))) return null;
-          const user = db.run('INSERT INTO users(name, name_key, password) VALUES (?, ?, ?)', name, nameKey(name), passwordHash);
-          db.run('UPDATE invites SET used_by = ?, code = NULL WHERE id = ?', user.lastInsertRowid, invite.id);
-          return user.lastInsertRowid;
+        const session = db.transaction(() => {
+          const invite = code && getInvite();
+          const user = db.get(`
+            INSERT INTO users(name, name_key, password) VALUES (?, ?, ?)
+            ON CONFLICT(name_key) DO NOTHING RETURNING id
+          `, name, nameKey(name), passwordHash);
+          if (!user) return null;
+          if (invite) db.run('UPDATE invites SET used_by = ?, code = NULL WHERE id = ?', user.id, invite.id);
+          return createSession(user.id);
         });
-        return result ? login(result, '/account?welcome=1') : page('join', { name, code, error: '이미 사용 중인 닉네임입니다.' }, 409);
+        return session ? signedIn(session, next === '/' ? '/account?welcome=1' : next) :
+          page(view, { name, code, next, error: '이미 사용 중인 닉네임입니다.' }, 409);
       }
 
       const space = spaceByPath.get(path);

@@ -69,14 +69,15 @@ function logo() {
     '</span><span lang="en">' + brand.name + '</span></a>';
 }
 
-function header({ actor, publicRead, kind, project, values, trialPage, unread }) {
+function header({ actor, publicRead, publicSignup, kind, project, values, trialPage, unread }) {
   const active = kind || project?.kind || values?.kind;
   const nav = publicRead || actor ? '<nav class="space-nav" aria-label="주 메뉴">' +
     Object.entries(spaces).map(([key, space]) => '<a href="' + space.path + '"' + (active === key ? ' aria-current="page"' : '') + '>' +
       space.name + '</a>').join('') + '<a href="/trials"' + (trialPage ? ' aria-current="page"' : '') + '>테스터 모집</a></nav>' : '';
   const actions = '<nav class="top-nav" aria-label="계정 메뉴">' +
     (!actor ? '<a class="nav-login" href="/login">로그인</a>' : '') +
-    (publicRead || actor ? '<a class="button compact dark" href="/write">' + icon('plus') + '글쓰기</a>' : '') +
+    (!actor && publicSignup ? '<a class="button compact dark" href="/signup">회원가입</a>' :
+      publicRead || actor ? '<a class="button compact dark" href="/write">' + icon('plus') + '글쓰기</a>' : '') +
     (actor ? '<details class="account"><summary aria-label="계정 메뉴 · ' + escape(actor.name) +
     (unread ? ' · 새 소식 ' + unread : '') + '"><span class="avatar" aria-hidden="true">' + escape(Array.from(actor.name)[0]) +
     (unread ? '<span class="unread-dot"></span>' : '') + '</span><span class="account-name">' + escape(actor.name) + '</span>' + icon('chevron') + '</summary>' +
@@ -118,23 +119,31 @@ function success(content) {
 
 function auth(view, model) {
   const joining = view === 'join';
+  const signingUp = view === 'signup';
+  const registering = joining || signingUp;
   const recovering = view === 'recover';
-  const freshPassword = joining || recovering;
-  const name = joining ? '초대받으셨군요!' : recovering ? '비밀번호 재설정' : '다시 만나 반가워요.';
-  const subtitle = joining ? '닉네임과 비밀번호를 정하고 시작해요.' : recovering ? '저장해 둔 복구 코드와 새 비밀번호를 입력해주세요.' : '초대받아 만든 계정으로 로그인하세요.';
+  const freshPassword = registering || recovering;
+  const name = joining ? '초대받으셨군요!' : signingUp ? '회원가입' : recovering ? '비밀번호 재설정' : '다시 만나 반가워요.';
+  const subtitle = registering ? '닉네임과 비밀번호를 정하면 바로 참여할 수 있어요.' :
+    recovering ? '저장해 둔 복구 코드와 새 비밀번호를 입력해주세요.' : '닉네임과 비밀번호로 로그인하세요.';
+  const formPath = joining ? '/join/' + model.code : signingUp ? '/signup' : recovering ? '/recover' : '/login';
+  const buttonLabel = joining ? '초대 수락하기' : signingUp ? '가입하기' : recovering ? '새 비밀번호 저장' : '로그인';
+  const nextQuery = model.next && model.next !== '/' ? '?next=' + encodeURIComponent(model.next) : '';
   const feedback = model.recovered ? '비밀번호를 다시 설정했어요.' : model.closed ? '계정 탈퇴가 완료됐어요.' : '';
   return '<div class="wrap auth-layout"><div class="auth-art"><div class="auth-art-copy"><span>AI 메이커 커뮤니티</span><p>만드는 사람들의<br>다음 작업실.</p></div><img src="/community.webp" alt="" width="800" height="600"></div>' +
     '<section class="auth-card"><h1>' + name + '</h1><p class="subtle">' + subtitle + '</p>' + notice(model.error) + success(feedback) +
-    '<form method="post" class="stack" action="' + (joining ? '/join/' + model.code : recovering ? '/recover' : '/login') + '">' +
-    (model.next ? '<input type="hidden" name="next" value="' + escape(model.next) + '">' : '') +
+    '<form method="post" class="stack" action="' + formPath + '">' +
+    (nextQuery ? '<input type="hidden" name="next" value="' + escape(model.next) + '">' : '') +
     '<label>닉네임<input name="name" maxlength="24" required autocomplete="username" value="' + escape(model.name) + '"></label>' +
     (recovering ? '<label>복구 코드<input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>' : '') +
     '<label>' + (recovering ? '새 비밀번호' : '비밀번호') + '<input type="password" name="password" required maxlength="128"' +
     (freshPassword ? ' minlength="10" autocomplete="new-password" aria-describedby="password-hint"></label><p class="field-hint" id="password-hint">10자 이상으로 정해주세요.</p>' : ' autocomplete="current-password"></label>') +
-    (joining ? '<p class="field-hint">가입하기 전에 <a href="/privacy">개인정보 안내</a>와 <a href="/guidelines">게시 기준</a>을 확인해주세요.</p>' : '') +
-    '<button class="button dark" type="submit">' + (joining ? '초대 수락하기' : recovering ? '새 비밀번호 저장' : '로그인') + '</button></form>' +
-    (freshPassword ? '<a class="under-link" href="/login">로그인으로 돌아가기</a>' :
-      '<div class="auth-links"><a href="/recover">비밀번호를 잊었어요</a>' + (model.publicRead ? '<a href="/">홈 둘러보기</a>' : '') + '</div>') +
+    (registering ? '<p class="field-hint">가입하기 전에 <a href="/privacy">개인정보 안내</a>와 <a href="/guidelines">게시 기준</a>을 확인해주세요.</p>' : '') +
+    '<button class="button dark" type="submit">' + buttonLabel + '</button></form>' +
+    (freshPassword ? '<a class="under-link" href="/login' + nextQuery + '">' + (signingUp ? '이미 계정이 있나요? 로그인' : '로그인으로 돌아가기') + '</a>' :
+      '<div class="auth-links"><a href="/recover">비밀번호를 잊었어요</a>' +
+      (model.publicSignup ? '<a href="/signup' + nextQuery + '">회원가입</a>' : '') +
+      (model.publicRead ? '<a href="/">홈 둘러보기</a>' : '') + '</div>') +
     '</section></div>';
 }
 
@@ -413,8 +422,10 @@ function detail(model) {
     (service ? serviceTrials(project, trials, owner) : '') +
     '<section class="panel comments" id="discussion" aria-labelledby="comments-title"><h2 id="comments-title">' + (service ? '피드백' : '댓글') + ' <span>' + roots.length + '</span></h2>' +
     (model.reported ? success('신고를 접수했어요. 운영자가 내용을 확인할게요.') : '') +
-    (actor ? commentForm(project, null, model) : '<div class="guest-comment"><p>초대 회원이라면 대화에 참여할 수 있어요.</p><a class="button secondary compact" href="/login?next=' +
-      encodeURIComponent(projectPath) + '">로그인하고 댓글 쓰기</a></div>') +
+    (actor ? commentForm(project, null, model) : '<div class="guest-comment"><p>로그인하면 대화에 참여할 수 있어요.</p>' +
+      '<a class="button secondary compact" href="/login?next=' + encodeURIComponent(projectPath + (model.publicSignup ? '#discussion' : '')) +
+      '">로그인하고 댓글 쓰기</a>' + (model.publicSignup ? '<a class="text-link" href="/signup?next=' +
+      encodeURIComponent(projectPath + '#discussion') + '">회원가입</a>' : '') + '</div>') +
     (roots.length ? '<div class="comment-list">' + roots.map(comment => {
       const replies = repliesByParent.get(comment.id) ?? [];
       const open = String(comment.id) === String(model.replyParent);
@@ -540,8 +551,11 @@ function info(view, model) {
   const pages = {
     about: ['이용 안내', '<p>' + brand.name + '(' + brand.korean + ')는 바이브코딩으로 1인 개발과 창업을 시작한 사람들이 고민과 경험을 나누고, 서로의 서비스를 응원하는 커뮤니티예요.</p>' +
       '<h2>세 공간 둘러보기</h2><p>서비스에서는 직접 만든 도구를, AI 소식에서는 원문과 의견을, 메이커 라운지에서는 홀로 개발하고 운영하는 이야기를 만날 수 있어요.</p>' +
-      '<h2>글과 댓글로 참여하기</h2><p>글은 누구나 읽을 수 있어요. 초대 링크로 가입하면 세 공간에 글과 댓글을 남길 수 있어요.</p>' +
-      '<div class="form-actions"><a class="button secondary" href="/guidelines">게시 기준</a><a class="button dark" href="/">홈 둘러보기</a></div>'],
+      '<h2>글과 댓글로 참여하기</h2><p>글은 누구나 읽을 수 있어요. ' +
+      (model.publicSignup ? '닉네임과 비밀번호로 가입하면 바로 글과 댓글을 남길 수 있어요.' : '초대 링크로 가입하면 글과 댓글을 남길 수 있어요.') +
+      '</p><div class="form-actions"><a class="button secondary" href="/guidelines">게시 기준</a>' +
+      (model.publicSignup && !model.actor ? '<a class="button dark" href="/signup">회원가입</a>' :
+        '<a class="button dark" href="/">홈 둘러보기</a>') + '</div>'],
     guidelines: ['게시 기준', '<h2>서비스 소개에는 체험 링크를 함께 올려주세요</h2><p>직접 참여한 서비스가 해결하는 문제와 실제로 접속할 수 있는 주소를 올려주세요. 사진이나 이미지에는 공개할 권한이 있는 자료만 사용해주세요.</p>' +
       '<h2>AI 소식은 원문과 의견을 함께 나눠요</h2><p>발표나 문서의 원문 링크를 남기고, 어떤 점이 흥미로웠는지 자기 말로 설명해주세요.</p>' +
       '<h2>상대와 개인정보를 존중해주세요</h2><p>금전 요구, 사칭, 괴롭힘, 반복 광고, 위험한 링크, 동의 없이 공개한 개인정보는 운영자가 숨길 수 있어요.</p>' +
@@ -563,6 +577,7 @@ export function renderPage(view, model) {
   switch (view) {
     case 'login': return layout('로그인', model, auth(view, model));
     case 'join': return layout('초대 수락', model, auth(view, model));
+    case 'signup': return layout('회원가입', model, auth(view, model));
     case 'recover': return layout('비밀번호 재설정', model, auth(view, model));
     case 'home': return layout('', model, home(model));
     case 'feed': return layout(model.kind ? spaceOf(model.kind).title : '검색', model, feed(model));

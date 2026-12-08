@@ -97,4 +97,4 @@ export async function projectFields(form, existingKind) {
 
 export const validName = name => /^[\p{L}\p{M}\p{N} ._-]{2,24}$/u.test(name);
 export const validPassword = password => password.length >= 10 && password.length <= 128;
-export const safeNext = value => /^(?:\/projects\/(?:new(?:\?kind=(?:showcase|news|lounge)(?:&service=[1-9]\d*)?)?|[1-9]\d*)|\/account(?:\/profile)?|\/write|\/(?:following|activity)(?:\?page=[1-9]\d*)?|\/members\/[1-9]\d*|\/trials(?:\/(?:[1-9]\d*|new(?:\?service=[1-9]\d*)?))?)$/.test(value ?? '') ? value : '/';
+export const safeNext = value => /^(?:\/projects\/(?:new(?:\?kind=(?:showcase|news|lounge)(?:&service=[1-9]\d*)?)?|[1-9]\d*(?:#discussion)?)|\/account(?:\/profile)?|\/write|\/(?:following|activity)(?:\?page=[1-9]\d*)?|\/members\/[1-9]\d*|\/trials(?:\/(?:[1-9]\d*|new(?:\?service=[1-9]\d*)?))?)$/.test(value ?? '') ? value : '/';

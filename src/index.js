@@ -32,7 +32,7 @@ try {
   const app = createCommunity({
     database,
     origin,
-    access: 'invite',
+    access: 'open',
     supportEmail,
     operatorName,
     indexPublic: production && process.env.PUBLIC_INDEX === '1',
