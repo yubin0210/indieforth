@@ -6,10 +6,14 @@ import { hashNewPassword, hashPassword, nameKey, token, verifyPassword } from '.
 import { openServiceDatabase } from './service-database.js';
 import { renderPage } from './views.js';
 import { field, HttpError, projectFields, readForm, safeNext, validName, validPassword } from './inputs.js';
-import { discovery, getProject, storeProjectImage } from './projects.js';
+import { discovery, getProject, similarServices, storeProjectImage } from './projects.js';
+import { editMakerWork, readMakerWork, relatedMakerWork, servicesOwnedBy, storeMakerWork, updateMakerWork, workInput } from './maker-work.js';
+import { routeMakerProfiles } from './maker-profiles.js';
+import { reportableTrial, routeTrials, trialsForService } from './trials.js';
+import { addActivity, routeActivity, unreadActivity } from './activity.js';
 import { handleAccount, handleRecovery } from './account.js';
 import { pendingReports, recentOperations, recordOperation, resolveReport, submitReport } from './moderation.js';
-import { isSpace, spaces } from './catalog.js';
+import { feedbackKinds, isSpace, spaces } from './catalog.js';
 
 const spaceByPath = new Map(Object.entries(spaces).map(([kind, space]) => [space.path, kind]));
 
@@ -65,7 +69,8 @@ export function createCommunity({ database, admin, origin, access = 'private', s
     let actor;
     const page = (view, model = {}, status = 200) => {
       const canIndex = indexPublic && publicRead && status === 200 && model.canonical;
-      return send(status, renderPage(view, { actor, publicRead, supportEmail, operatorName, publicOrigin, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
+      const unread = actor && view !== 'error' ? unreadActivity(db, actor.id) : 0;
+      return send(status, renderPage(view, { actor, publicRead, supportEmail, operatorName, publicOrigin, unread, ...model }), canIndex ? { 'X-Robots-Tag': 'index, follow' } : {});
     };
     try {
       const url = new URL(request.url, publicOrigin);
@@ -79,12 +84,12 @@ export function createCommunity({ database, admin, origin, access = 'private', s
       if (post && request.headers.origin !== publicOrigin) throw new HttpError(403, '이 페이지에서 다시 시도해주세요.');
       if (!post && path === '/robots.txt') {
         const rules = indexPublic && publicRead
-          ? 'User-agent: *\nDisallow: /admin\nDisallow: /account\nDisallow: /login\nDisallow: /recover\nDisallow: /join\nSitemap: ' + publicOrigin + '/sitemap.xml\n'
+          ? 'User-agent: *\nDisallow: /admin\nDisallow: /account\nDisallow: /following\nDisallow: /activity\nDisallow: /login\nDisallow: /recover\nDisallow: /join\nSitemap: ' + publicOrigin + '/sitemap.xml\n'
           : 'User-agent: *\nDisallow: /\n';
         return send(200, rules, { 'Content-Type': 'text/plain; charset=utf-8' });
       }
       if (!post && path === '/sitemap.xml' && indexPublic && publicRead) {
-        const addresses = ['/', ...spaceByPath.keys(), ...db.all('SELECT id FROM projects WHERE hidden = 0 AND withdrawn = 0 ORDER BY id DESC LIMIT 20000')
+        const addresses = ['/', '/trials', ...spaceByPath.keys(), ...db.all('SELECT id FROM projects WHERE hidden = 0 AND withdrawn = 0 ORDER BY id DESC LIMIT 20000')
           .map(project => '/projects/' + project.id)];
         const entries = addresses.map(address => '<url><loc>' + publicOrigin + address + '</loc></url>').join('');
         return send(200, '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + entries +
@@ -134,7 +139,12 @@ export function createCommunity({ database, admin, origin, access = 'private', s
           throw new HttpError(401, '세션이 끝났어요. 다시 로그인해주세요.');
         }
       };
-      const context = { request, db, path, post, page, redirect, actor, rateLimit: authLimit, keyOf, login, clearSession, requireActiveSession };
+      const notify = event => addActivity(db, actor.id, event);
+      const context = { request, db, path, post, page, redirect, actor, rateLimit: authLimit, keyOf, login, clearSession, requireActiveSession, writeLimit, query: url.searchParams, notify };
+      const showProjectForm = (values, id, error) => page('projectForm', {
+        values, id, error,
+        ownedServices: actor && values.kind !== 'showcase' ? servicesOwnedBy(db, actor.id, id ? editMakerWork(db, id)?.service : null) : []
+      }, error ? 422 : 200);
 
       if (!post && path === '/about') return page('about');
       if (!post && path === '/privacy') return page('privacy');
@@ -186,16 +196,20 @@ export function createCommunity({ database, admin, origin, access = 'private', s
       }
 
       const space = spaceByPath.get(path);
-      const guestRoute = !post && (path === '/' || space || /^\/projects\/\d+(?:\/(?:try|image))?$/.test(path));
+      const guestRoute = !post && (path === '/' || path === '/trials' || space ||
+        /^\/(?:projects\/\d+(?:\/(?:try|image))?|(?:members|trials)\/[1-9]\d*)$/.test(path));
       if (!actor && !(publicRead && guestRoute)) {
         if (!post && path === '/write') return redirect('/login?next=%2Fwrite');
-        if (!post && publicRead && path === '/projects/new') return redirect('/login?next=' + encodeURIComponent(safeNext(path + url.search)));
-        if (publicRead && !/^\/(?:projects|account|admin|logout)(?:\/|$)/.test(path)) throw new HttpError(404, '페이지를 찾을 수 없어요.');
+        if (!post && publicRead && ['/projects/new', '/account/profile', '/trials/new', '/following', '/activity'].includes(path)) return redirect('/login?next=' + encodeURIComponent(safeNext(path + url.search)));
+        if (publicRead && !/^\/(?:projects|account|admin|logout|members|trials|activity)(?:\/|$)/.test(path)) throw new HttpError(404, '페이지를 찾을 수 없어요.');
         return redirect('/login');
       }
       if (post && path === '/logout') {
         return clearSession(publicRead ? '/' : '/login');
       }
+      if (path === '/account/profile' || path === '/following' || /^\/members\/[1-9]\d*(?:\/follow)?$/.test(path)) return await routeMakerProfiles(context);
+      if (path === '/trials' || path.startsWith('/trials/')) return await routeTrials(context);
+      if (path === '/activity' || path === '/activity/read') return await routeActivity(context);
       if (path === '/account' || path.startsWith('/account/')) {
         return await handleAccount({ ...context, flags: { welcome: url.searchParams.has('welcome'), changed: url.searchParams.has('changed') } });
       }
@@ -212,40 +226,54 @@ export function createCommunity({ database, admin, origin, access = 'private', s
       if (path === '/projects/new' && !post) {
         const kind = url.searchParams.get('kind') ?? 'showcase';
         if (!isSpace(kind)) throw new HttpError(404, '글을 올릴 공간을 찾을 수 없어요.');
-        return page('projectForm', { values: { kind } });
+        return showProjectForm({ kind, service: url.searchParams.get('service') });
       }
       if (path === '/projects' && post) {
         writeLimit();
-        const result = await projectFields(await readForm(request, { withImage: true }));
-        const { values, error } = result;
-        if (error) return page('projectForm', { values, error }, 422);
-        const id = db.transaction(() => {
-          requireActiveSession();
-          const entry = db.run(`
-            INSERT INTO projects(author_id, title, description, use_case, kind, category, url, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `, actor.id, values.title, values.description, values.use_case, values.kind, values.category, values.url, Date.now());
-          storeProjectImage(db, entry.lastInsertRowid, result);
-          return entry.lastInsertRowid;
-        });
-        return redirect('/projects/' + id);
+        const form = await readForm(request, { withImage: true });
+        const result = await projectFields(form);
+        const work = workInput(form, result.values.kind);
+        const values = { ...result.values, ...work };
+        if (result.error) return showProjectForm(values, null, result.error);
+        try {
+          const id = db.transaction(() => {
+            requireActiveSession();
+            const entry = db.run(`
+              INSERT INTO projects(author_id, title, description, use_case, kind, category, url, created_at, platform, stage)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `, actor.id, values.title, values.description, values.use_case, values.kind, values.category, values.url, Date.now(), values.platform, values.stage);
+            storeProjectImage(db, entry.lastInsertRowid, result);
+            storeMakerWork(db, entry.lastInsertRowid, actor.id, work);
+            return entry.lastInsertRowid;
+          });
+          return redirect('/projects/' + id);
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 422) return showProjectForm(values, null, error.message);
+          throw error;
+        }
       }
 
-      const projectMatch = path.match(/^\/projects\/(\d+)(?:\/(edit|try|comments|image|report)(?:\/(\d+))?)?$/);
+      const projectMatch = path.match(/^\/projects\/(\d+)(?:\/(edit|try|comments|image|report|choose|outcome|support|feedback)(?:\/(\d+))?)?$/);
       if (projectMatch) {
         const [, id, action, commentId] = projectMatch;
         if (commentId && action !== 'report') throw new HttpError(404, '페이지를 찾을 수 없어요.');
-        const project = getProject(db, id);
+        const project = getProject(db, id, actor?.id);
         if (!project) throw new HttpError(404, '프로젝트를 찾을 수 없어요.');
         const owner = project.author_id === actor?.id;
         const detail = (model, status) => {
           const comments = db.all(`
-            SELECT c.*, u.name FROM comments c JOIN users u ON c.author_id = u.id
+            SELECT c.*, u.name,
+              EXISTS (SELECT 1 FROM maker_profiles m WHERE m.user_id = c.author_id AND m.is_public = 1) AS has_profile
+            FROM comments c JOIN users u ON c.author_id = u.id
             WHERE c.project_id = ? AND c.hidden = 0
               AND (c.parent_id IS NULL OR EXISTS (SELECT 1 FROM comments parent WHERE parent.id = c.parent_id AND parent.hidden = 0))
             ORDER BY c.id
           `, id);
-          return page('detail', { project, comments, canonical: '/projects/' + project.id, reported: url.searchParams.has('reported'), ...model }, status);
+          const work = readMakerWork(db, id);
+          const related = project.kind === 'showcase' ? relatedMakerWork(db, id) : [];
+          const similar = project.kind === 'showcase' ? similarServices(db, project) : [];
+          const trials = project.kind === 'showcase' ? trialsForService(db, id) : [];
+          return page('detail', { project, comments, work, related, similar, trials, canonical: '/projects/' + project.id, reported: url.searchParams.has('reported'), ...model }, status);
         };
         if (!action && !post) return detail();
         if (action === 'image' && !post) {
@@ -254,28 +282,75 @@ export function createCommunity({ database, admin, origin, access = 'private', s
           return send(200, Buffer.from(image.image), { 'Content-Type': image.type });
         }
         if (action === 'report' && actor) {
-          if (!post) return page('report', { project, commentId });
+          const trialId = url.searchParams.get('trial');
+          const trial = trialId && !commentId && reportableTrial(db, project.id, trialId);
+          if (trialId !== null && !trial) throw new HttpError(404, '신고할 모집 글을 찾을 수 없어요.');
+          if (!post) return page('report', { project, commentId, trial });
           writeLimit();
-          if (await submitReport({ ...context, project, commentId: commentId ?? null })) return redirect('/projects/' + id + '?reported=1');
+          if (await submitReport({ ...context, project, commentId: commentId ?? null, trial })) {
+            return redirect(trial ? '/trials/' + trial.id + '?reported=1' : '/projects/' + id + '?reported=1');
+          }
           return;
         }
         if (action === 'edit') {
           if (!owner) throw new HttpError(403, '작성자만 이 글을 수정할 수 있어요.');
-          if (!post) return page('projectForm', { values: project, id });
+          if (!post) return showProjectForm({ ...project, ...editMakerWork(db, id) }, id);
           writeLimit();
-          const result = await projectFields(await readForm(request, { withImage: true }), project.kind);
-          const { values, error } = result;
-          if (error) return page('projectForm', { values: { ...values, has_image: project.has_image }, id, error }, 422);
+          const form = await readForm(request, { withImage: true });
+          const result = await projectFields(form, project.kind);
+          const work = workInput(form, project.kind);
+          const values = { ...result.values, ...work, has_image: project.has_image };
+          if (result.error) return showProjectForm(values, id, result.error);
+          try {
+            db.transaction(() => {
+              requireActiveSession();
+              const updated = db.run(`
+                UPDATE projects SET title = ?, description = ?, use_case = ?, category = ?, url = ?, platform = ?, stage = ?
+                WHERE id = ? AND hidden = 0 AND withdrawn = 0
+              `, values.title, values.description, values.use_case, values.category, values.url, values.platform, values.stage, id);
+              if (!updated.changes) throw new HttpError(404, '프로젝트를 찾을 수 없어요.');
+              storeProjectImage(db, id, result);
+              storeMakerWork(db, id, actor.id, work);
+            });
+          } catch (error) {
+            if (error instanceof HttpError && error.status === 422) return showProjectForm(values, id, error.message);
+            throw error;
+          }
+          return redirect('/projects/' + id);
+        }
+        if (post && ['choose', 'outcome', 'support', 'feedback'].includes(action)) {
+          writeLimit();
+          const form = await readForm(request);
           db.transaction(() => {
             requireActiveSession();
+            if (!db.get('SELECT 1 FROM projects WHERE id = ? AND hidden = 0 AND withdrawn = 0', id)) {
+              throw new HttpError(404, '게시글을 찾을 수 없어요.');
+            }
+            if (action === 'choose' || action === 'outcome') {
+              if (!owner) throw new HttpError(403, '이 요청은 작성자가 관리해요.');
+              const chosen = updateMakerWork(db, project, actor.id, action, form);
+              if (chosen) notify({ recipientId: chosen.author_id, type: 'chosen', projectId: id, commentId: chosen.id });
+              return;
+            }
+            if (project.kind !== 'showcase') throw new HttpError(404, '서비스를 찾을 수 없어요.');
+            if (action === 'support') {
+              if (owner) throw new HttpError(403, '다른 메이커의 서비스를 응원할 수 있어요.');
+              const enabled = field(form, 'enabled');
+              if (!['0', '1'].includes(enabled)) throw new HttpError(422, '응원 버튼으로 다시 시도해주세요.');
+              if (enabled === '1') db.run('INSERT OR IGNORE INTO service_support VALUES (?, ?)', id, actor.id);
+              else db.run('DELETE FROM service_support WHERE project_id = ? AND user_id = ?', id, actor.id);
+              return;
+            }
+            if (!owner) throw new HttpError(403, '이 피드백은 제작자가 관리해요.');
+            const applied = field(form, 'applied');
+            if (!['0', '1'].includes(applied)) throw new HttpError(422, '반영 상태를 골라주세요.');
             const updated = db.run(`
-              UPDATE projects SET title = ?, description = ?, use_case = ?, category = ?, url = ?
-              WHERE id = ? AND hidden = 0 AND withdrawn = 0
-            `, values.title, values.description, values.use_case, values.category, values.url, id);
-            if (!updated.changes) throw new HttpError(404, '프로젝트를 찾을 수 없어요.');
-            storeProjectImage(db, id, result);
+              UPDATE comments SET applied_at = ? WHERE id = ? AND project_id = ?
+                AND parent_id IS NULL AND hidden = 0 AND author_id <> ?
+            `, applied === '1' ? Date.now() : null, field(form, 'comment'), id, actor.id);
+            if (!updated.changes) throw new HttpError(404, '이 서비스의 피드백을 찾을 수 없어요.');
           });
-          return redirect('/projects/' + id);
+          return redirect('/projects/' + id + (action === 'choose' || action === 'outcome' ? '#maker-work' : action === 'feedback' ? '#discussion' : '#service-actions'));
         }
         if (action === 'try' && !post) {
           if (!project.url) throw new HttpError(404, '열어볼 링크가 없어요.');
@@ -289,15 +364,21 @@ export function createCommunity({ database, admin, origin, access = 'private', s
           const form = await readForm(request);
           const body = (form.get('body') ?? '').trim();
           const parent = form.get('parent') || null;
+          const feedback = project.kind === 'showcase' && !parent ? field(form, 'feedback') : '';
           if (parent && !owner && project.kind === 'showcase') throw new HttpError(403, '서비스를 소개한 사람이 댓글에 답글을 달 수 있어요.');
-          if (!body || body.length > 600) return detail({ commentError: '내용을 1~600자로 입력해주세요.', commentBody: body, replyParent: parent }, 422);
+          if (feedback && !Object.hasOwn(feedbackKinds, feedback)) return detail({ commentError: '피드백 유형을 다시 골라주세요.', commentBody: body }, 422);
+          if (!body || body.length > 600) return detail({ commentError: '내용을 1~600자로 입력해주세요.', commentFeedback: feedback, commentBody: body, replyParent: parent }, 422);
           const comment = db.transaction(() => {
             requireActiveSession();
             if (!db.get('SELECT id FROM projects WHERE id = ? AND hidden = 0 AND withdrawn = 0', id)) throw new HttpError(404, '프로젝트를 찾을 수 없어요.');
-            if (parent && !db.get('SELECT id FROM comments WHERE id = ? AND project_id = ? AND parent_id IS NULL AND hidden = 0', parent, id)) {
+            const parentComment = parent && db.get('SELECT author_id FROM comments WHERE id = ? AND project_id = ? AND parent_id IS NULL AND hidden = 0', parent, id);
+            if (parent && !parentComment) {
               throw new HttpError(404, '답글을 달 댓글을 찾을 수 없어요.');
             }
-            return db.run('INSERT INTO comments(project_id, author_id, parent_id, body, created_at) VALUES (?, ?, ?, ?, ?)', id, actor.id, parent, body, Date.now());
+            const entry = db.run('INSERT INTO comments(project_id, author_id, parent_id, body, created_at, feedback_kind) VALUES (?, ?, ?, ?, ?, ?)',
+              id, actor.id, parent, body, Date.now(), feedback);
+            notify({ recipientId: parentComment?.author_id ?? project.author_id, type: parent ? 'reply' : 'comment', projectId: id, commentId: entry.lastInsertRowid });
+            return entry;
           });
           return redirect('/projects/' + id + '#comment-' + comment.lastInsertRowid);
         }

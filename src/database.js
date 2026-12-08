@@ -2,6 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
+import { workSchema } from './maker-work.js';
+import { profileSchema } from './maker-profiles.js';
+import { trialSchema } from './trials.js';
+import { activitySchema } from './activity.js';
+
 export const token = () => randomBytes(32).toString('hex');
 export const nameKey = name => name.normalize('NFKC').toLowerCase();
 
@@ -97,10 +102,9 @@ export function openDatabase(path) {
       note TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       resolved_at INTEGER,
-      outcome TEXT
+      outcome TEXT,
+      trial_id INTEGER REFERENCES trials(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS pending_report_by_member
-      ON reports(project_id, coalesce(comment_id, 0), reporter_id) WHERE resolved_at IS NULL;
     CREATE TABLE IF NOT EXISTS audit_events (
       id INTEGER PRIMARY KEY,
       actor_id INTEGER NOT NULL REFERENCES users(id),
@@ -108,6 +112,10 @@ export function openDatabase(path) {
       target_id INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
+    ${workSchema}
+    ${profileSchema}
+    ${trialSchema}
+    ${activitySchema}
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -120,9 +128,29 @@ export function openDatabase(path) {
     if (!db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'kind')) {
       db.exec("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'showcase'");
     }
+    const additions = {
+      projects: { platform: "TEXT NOT NULL DEFAULT ''", stage: "TEXT NOT NULL DEFAULT ''" },
+      comments: { feedback_kind: "TEXT NOT NULL DEFAULT ''", applied_at: 'INTEGER' },
+      trials: { hidden_at: 'INTEGER' },
+      trial_participants: { offer_service_id: 'INTEGER REFERENCES projects(id)', return_review: 'TEXT', returned_at: 'INTEGER' },
+      reports: { trial_id: 'INTEGER REFERENCES trials(id) ON DELETE CASCADE' }
+    };
+    for (const [table, definitions] of Object.entries(additions)) {
+      const existing = db.prepare('PRAGMA table_info(' + table + ')').all();
+      for (const [column, definition] of Object.entries(definitions)) {
+        if (!existing.some(entry => entry.name === column)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
+      }
+    }
     db.exec('CREATE INDEX IF NOT EXISTS projects_public ON projects(hidden, withdrawn, created_at DESC, id DESC)');
     db.exec('CREATE INDEX IF NOT EXISTS projects_space ON projects(kind, hidden, withdrawn, created_at DESC, id DESC)');
     db.exec('CREATE INDEX IF NOT EXISTS reports_pending ON reports(resolved_at, created_at)');
+    db.exec(`
+      DROP INDEX IF EXISTS pending_report_by_member;
+      CREATE UNIQUE INDEX IF NOT EXISTS pending_report_target
+        ON reports(project_id, coalesce(comment_id, 0), coalesce(trial_id, 0), reporter_id)
+        WHERE resolved_at IS NULL;
+      CREATE INDEX IF NOT EXISTS reports_trial ON reports(trial_id) WHERE trial_id IS NOT NULL;
+    `);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

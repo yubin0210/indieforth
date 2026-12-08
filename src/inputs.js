@@ -1,4 +1,4 @@
-import { isSpace, spaces } from './catalog.js';
+import { isSpace, servicePlatforms, serviceStages, spaces } from './catalog.js';
 
 const imageLimit = 2 * 1024 * 1024;
 
@@ -64,7 +64,12 @@ export async function projectFields(form, existingKind) {
   const useCase = kind === 'showcase' ? field(form, 'useCase').trim() : '';
   const category = field(form, 'category');
   const url = field(form, 'url').trim();
-  const values = { title, description, use_case: useCase, category, url, kind };
+  const platform = kind === 'showcase' ? field(form, 'platform') : '';
+  const stage = kind === 'showcase' ? field(form, 'stage') : '';
+  const values = { title, description, use_case: useCase, category, url, kind, platform, stage };
+  if ((platform && !Object.hasOwn(servicePlatforms, platform)) || (stage && !Object.hasOwn(serviceStages, stage))) {
+    return { values, error: '사용 환경과 공개 단계는 목록에서 골라주세요.' };
+  }
   if (!isSpace(requestedKind)) return { values, error: '글을 올릴 공간을 골라주세요.' };
   const length = kind === 'showcase' ? 600 : 4000;
   if (!title || title.length > 80 || !description || description.length > length) {
@@ -92,4 +97,4 @@ export async function projectFields(form, existingKind) {
 
 export const validName = name => /^[\p{L}\p{M}\p{N} ._-]{2,24}$/u.test(name);
 export const validPassword = password => password.length >= 10 && password.length <= 128;
-export const safeNext = value => /^(?:\/projects\/(?:new(?:\?kind=(?:showcase|news|lounge))?|[1-9]\d*)|\/account|\/write)$/.test(value ?? '') ? value : '/';
+export const safeNext = value => /^(?:\/projects\/(?:new(?:\?kind=(?:showcase|news|lounge)(?:&service=[1-9]\d*)?)?|[1-9]\d*)|\/account(?:\/profile)?|\/write|\/(?:following|activity)(?:\?page=[1-9]\d*)?|\/members\/[1-9]\d*|\/trials(?:\/(?:[1-9]\d*|new(?:\?service=[1-9]\d*)?))?)$/.test(value ?? '') ? value : '/';
